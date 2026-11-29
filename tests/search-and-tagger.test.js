@@ -3,7 +3,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { deriveTags } from "../src/tagger.js";
-import { normalizeQuery, filterBestOrSimilarMatches } from "../src/search.js";
+import { normalizeQuery, filterBestOrSimilarMatches, resolveVoiceIntent } from "../src/search.js";
+import { doubleMetaphone, phoneticSimilarity } from "../src/phonetic.js";
+import { applyAcousticBridges } from "../src/acousticBridges.js";
 
 test("deriveTags detects sports and temporal reminder tags for cricket match tmrw", () => {
   const tags = deriveTags("cricket match tmrw");
@@ -78,3 +80,63 @@ test("deriveTags detects keys and bag tags for manual label and voice notes", ()
   assert.ok(tags.includes("#keys"), "Should detect #keys");
   assert.ok(tags.includes("#bag"), "Should detect #bag");
 });
+
+test("doubleMetaphone encodes words to matching phonetic signatures", () => {
+  const [bikePri] = doubleMetaphone("bike");
+  const [pikePri] = doubleMetaphone("pike");
+  assert.equal(bikePri, pikePri, "bike and pike should have matching primary phonetic key");
+
+  const [phonePri] = doubleMetaphone("phone");
+  const [fonePri] = doubleMetaphone("fone");
+  assert.equal(phonePri, fonePri, "phone and fone should have matching phonetic key");
+
+  const [receiptPri] = doubleMetaphone("receipt");
+  const [reseatPri] = doubleMetaphone("reseat");
+  assert.equal(receiptPri, reseatPri, "receipt and reseat should have matching phonetic key");
+});
+
+test("phoneticSimilarity matches acoustic near-neighbors with high confidence", () => {
+  assert.equal(phoneticSimilarity("bike", "pike"), 1.0);
+  assert.equal(phoneticSimilarity("phone", "fone"), 1.0);
+  assert.equal(phoneticSimilarity("receipt", "reseat"), 1.0);
+  assert.ok(phoneticSimilarity("sign", "sine") >= 0.85);
+  assert.equal(phoneticSimilarity("cat", "helicopter"), 0);
+});
+
+test("applyAcousticBridges converts '5 number plate' to 'bike number plate' and expands vehicle tags", () => {
+  const result = applyAcousticBridges("5 number plate");
+  assert.equal(result.interpretedQuery, "bike number plate");
+  assert.ok(result.expandedTerms.includes("bike"), "Should expand to bike");
+  assert.ok(result.expandedTerms.includes("motorcycle"), "Should expand to motorcycle");
+  assert.ok(result.expandedTerms.includes("plate"), "Should expand to plate");
+  assert.ok(result.expandedTerms.includes("#vehicle"), "Should expand to #vehicle");
+  assert.ok(result.expandedTerms.includes("#licenseplate"), "Should expand to #licenseplate");
+});
+
+test("applyAcousticBridges bridges everyday noise confusions", () => {
+  const cheeseResult = applyAcousticBridges("cheese in bag");
+  assert.ok(cheeseResult.expandedTerms.includes("keys"), "cheese should expand to keys");
+
+  const reseatResult = applyAcousticBridges("reseat");
+  assert.ok(reseatResult.expandedTerms.includes("receipt"), "reseat should expand to receipt");
+});
+
+test("resolveVoiceIntent interprets mangled speech into high-confidence intent against corpus", () => {
+  const mockEntries = [
+    {
+      id: "img1",
+      type: "image",
+      label: "My bike",
+      tags: ["#vehicle", "#photo"],
+      detectedObjects: ["motorcycle"],
+      ocr: "TN 59 AX 2332",
+    },
+  ];
+
+  const intent = resolveVoiceIntent("5 number plate", { entries: mockEntries });
+  assert.equal(intent.interpreted, "bike number plate");
+  assert.ok(intent.tokens.includes("bike"));
+  assert.ok(intent.tokens.includes("plate"));
+  assert.ok(intent.tokens.includes("#vehicle"));
+});
+

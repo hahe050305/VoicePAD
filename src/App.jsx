@@ -2,7 +2,7 @@
 import { useEffect, useState, useRef, useCallback } from "react";
 import { Capacitor } from "@capacitor/core";
 import { db, seedDemoData } from "./db.js";
-import { rankedSearch, fastSearch, lexicalSearch, refreshCache, getImageThumbnailUrl, setImageThumbnailUrl, getImageSource } from "./search.js";
+import { rankedSearch, fastSearch, lexicalSearch, refreshCache, getImageThumbnailUrl, setImageThumbnailUrl, getImageSource, resolveVoiceIntent } from "./search.js";
 import { performOCR, recognizeVehiclePlate, isPureImageText, extractVehiclePlate } from "./ocr.js";
 import { deriveTags } from "./tagger.js";
 import {
@@ -473,7 +473,9 @@ if (/^(uh|um|ah|er|eh|oh|\.|\,)$/.test(lower)) return;
 // Discard low-energy phantom activations
 if (!hasVoiceEnergy() && currentTranscript.length < 3) return;
 
-setVoiceTranscript(currentTranscript);
+const liveIntent = resolveVoiceIntent(currentTranscript);
+const displayTranscript = liveIntent.interpreted || currentTranscript;
+setVoiceTranscript(displayTranscript);
 setSearchMode("voice");
 
 // Instant local lexical match as words are spoken
@@ -529,7 +531,9 @@ searchDebounceRef.current = setTimeout(async () => {
       if (isMoonshineReady()) {
         const text = (await transcribeCurrentAudioSnapshot()).trim();
         if (!cancelled && listeningRef.current && text) {
-          setVoiceTranscript(text);
+          const liveIntent = resolveVoiceIntent(text);
+          const displayTranscript = liveIntent.interpreted || text;
+          setVoiceTranscript(displayTranscript);
           setSearchMode("voice");
           const instantHits = lexicalSearch(text);
           if (instantHits.length > 0) {
@@ -577,7 +581,9 @@ try {
   const clean = (moonshineText || voiceTranscript).trim();
 
         if (clean) {
-          setVoiceTranscript(clean);
+          const intent = resolveVoiceIntent(clean);
+          const effectiveDisplay = intent.interpreted || clean;
+          setVoiceTranscript(effectiveDisplay);
           setSearchMode("voice");
           setIsSearching(true);
           try {

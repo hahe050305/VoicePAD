@@ -4,6 +4,8 @@ import aliasMap from "./aliasMap.json" with { type: "json" };
 import { deriveTags } from "./tagger.js";
 import { isPureImageText } from "./ocr.js";
 import { embedText, isVisionModelReady } from "./services/visionService.js";
+import { phoneticCode, phoneticSimilarity } from "./phonetic.js";
+import { applyAcousticBridges, SINGLE_WORD_ACOUSTIC_BRIDGES } from "./acousticBridges.js";
 
 export function cosineSimilarity(a, b) {
   if (!a || !b || a.length !== b.length) return 0;
@@ -119,6 +121,72 @@ function editDistanceAtMost(a, b, limit) {
   return previous[b.length];
 }
 
+let cachedEntries = [];
+let cacheLoaded = false;
+const imageThumbnailUrls = new Map();
+
+let corpusVocabularyCache = null;
+let lastCorpusEntriesLength = -1;
+
+/**
+ * Builds or retrieves the active closed-world vocabulary from the user's stored entries.
+ * Maps words, tags, detected objects, and their phonetic signatures for instant offline biasing.
+ */
+export function getCorpusVocabulary(entries = cachedEntries) {
+  const currentEntries = Array.isArray(entries) ? entries : cachedEntries;
+  if (corpusVocabularyCache && currentEntries.length === lastCorpusEntriesLength) {
+    return corpusVocabularyCache;
+  }
+
+  const termMap = new Map();
+  const phoneticMap = new Map();
+  const allTags = new Set();
+  const allDetected = new Set();
+
+  for (const entry of currentEntries) {
+    const label = (entry.label || "").toLowerCase();
+    const content = (entry.type === "text" ? entry.content || "" : entry.ocr || "").toLowerCase();
+    const tags = Array.isArray(entry.tags) ? entry.tags : [];
+    const detected = Array.isArray(entry.detectedObjects) ? entry.detectedObjects : [];
+
+    tags.forEach((t) => allTags.add(t.toLowerCase()));
+    detected.forEach((d) => {
+      const dLow = d.toLowerCase();
+      allDetected.add(dLow);
+      wordsIn(dLow).forEach((w) => {
+        if (!STOP_WORDS.has(w) && w.length >= 2) {
+          if (!termMap.has(w)) termMap.set(w, new Set());
+          tags.forEach((t) => termMap.get(w).add(t));
+        }
+      });
+    });
+
+    wordsIn(`${label} ${content}`).forEach((w) => {
+      if (!STOP_WORDS.has(w) && w.length >= 2) {
+        if (!termMap.has(w)) termMap.set(w, new Set());
+        tags.forEach((t) => termMap.get(w).add(t));
+      }
+    });
+  }
+
+  for (const word of termMap.keys()) {
+    const code = phoneticCode(word);
+    if (code) {
+      if (!phoneticMap.has(code)) phoneticMap.set(code, new Set());
+      phoneticMap.get(code).add(word);
+    }
+  }
+
+  corpusVocabularyCache = {
+    terms: termMap,
+    phoneticMap,
+    allTags,
+    allDetected,
+  };
+  lastCorpusEntriesLength = currentEntries.length;
+  return corpusVocabularyCache;
+}
+
 function fuzzyWordMatch(queryWord, candidateWord) {
   if (queryWord === candidateWord) return 2;
   if (queryWord.length >= 3 && candidateWord.includes(queryWord)) return 1.5;
@@ -129,6 +197,10 @@ function fuzzyWordMatch(queryWord, candidateWord) {
   if (minLen >= 3) {
     const limit = maxLen >= 7 ? 2 : 1;
     if (editDistanceAtMost(queryWord, candidateWord, limit) <= limit) return 1;
+
+    // Double Metaphone phonetic similarity
+    const sim = phoneticSimilarity(queryWord, candidateWord);
+    if (sim >= 0.85) return 1.25;
   }
   return 0;
 }
@@ -142,21 +214,113 @@ function wordMatch(queryWord, candidateWords) {
   return best;
 }
 
-export function normalizeQuery(query) {
+/**
+ * Normalizes a search query with Acoustic Bridge expansion, Phonetic Matching,
+ * and Closed-World Corpus Biasing.
+ */
+export function normalizeQuery(query, options = {}) {
   if (!query) return [];
-  const rawWords = wordsIn(query);
-  const terms = [...new Set(rawWords.filter((word) => (word.length > 1 || /^\d+$/.test(word)) && !STOP_WORDS.has(word)))];
-  const explicitTags = (query.toLowerCase().match(/#[a-z0-9_]+/g) || []);
-  const semanticTags = deriveTags(query).filter((tag) => tag !== "#note" || terms.includes("note"));
-  const aliasTags = terms.map((term) => aliasMap[term]).filter(Boolean);
-  // ---- NEW: auto‑detect category tags from plain words ----
-  const categoryTags = terms.filter((t) => CATEGORY_TAGS.has(t)).map((t) => `#${t}`);
-  return Array.from(new Set([...terms, ...explicitTags, ...semanticTags, ...aliasTags, ...categoryTags]));
 
+  // 1. Acoustic Bridges (both compound phrase and single-word STT confusions)
+  const acoustic = applyAcousticBridges(query);
+  const effectiveQuery = acoustic.interpretedQuery || query;
+
+  const rawWords = [
+    ...wordsIn(query),
+    ...wordsIn(effectiveQuery),
+    ...acoustic.expandedTerms.flatMap(wordsIn),
+  ];
+  const initialTerms = [...new Set(rawWords.filter((word) => (word.length > 1 || /^\d+$/.test(word)) && !STOP_WORDS.has(word)))];
+
+  // 2. Closed-World Corpus Biasing & Phonetic Expansion
+  const corpus = getCorpusVocabulary(options.entries || cachedEntries);
+  const corpusExpanded = new Set();
+
+  for (const term of initialTerms) {
+    const bridgeTargets = SINGLE_WORD_ACOUSTIC_BRIDGES[term];
+    if (bridgeTargets) {
+      bridgeTargets.forEach((bt) => corpusExpanded.add(bt));
+    }
+
+    // Phonetic match against active corpus
+    if (corpus.phoneticMap.size > 0 && term.length >= 3) {
+      const code = phoneticCode(term);
+      if (code && corpus.phoneticMap.has(code)) {
+        for (const matchedWord of corpus.phoneticMap.get(code)) {
+          corpusExpanded.add(matchedWord);
+        }
+      }
+    }
+  }
+
+  const terms = [...new Set([...initialTerms, ...corpusExpanded])];
+  const explicitTags = (query.toLowerCase().match(/#[a-z0-9_]+/g) || []);
+  const semanticTags = deriveTags(`${query} ${effectiveQuery}`).filter((tag) => tag !== "#note" || terms.includes("note"));
+  const aliasTags = terms.map((term) => aliasMap[term]).filter(Boolean);
+  const categoryTags = terms.filter((t) => CATEGORY_TAGS.has(t)).map((t) => `#${t}`);
+  const bridgeTags = acoustic.expandedTerms.filter((t) => t.startsWith("#"));
+
+  return Array.from(new Set([
+    ...terms,
+    ...explicitTags,
+    ...semanticTags,
+    ...aliasTags,
+    ...categoryTags,
+    ...bridgeTags,
+  ]));
 }
-let cachedEntries = [];
-let cacheLoaded = false;
-const imageThumbnailUrls = new Map();
+
+/**
+ * Resolves a voice query to its best human-readable intent using Acoustic Bridges
+ * and Corpus Phonetic Alignment.
+ */
+export function resolveVoiceIntent(query, options = {}) {
+  if (!query || typeof query !== "string") {
+    return { original: "", interpreted: "", tokens: [], wasInterpreted: false };
+  }
+
+  const acoustic = applyAcousticBridges(query);
+  let interpreted = acoustic.interpretedQuery || query;
+  let wasInterpreted = interpreted.toLowerCase().trim() !== query.toLowerCase().trim();
+
+  if (!wasInterpreted) {
+    const corpus = getCorpusVocabulary(options.entries || cachedEntries);
+    const words = wordsIn(query);
+    const fixedWords = [];
+    let changedAny = false;
+
+    for (const w of words) {
+      if (STOP_WORDS.has(w) || corpus.terms.has(w)) {
+        fixedWords.push(w);
+        continue;
+      }
+      const code = phoneticCode(w);
+      if (code && corpus.phoneticMap.has(code)) {
+        const matches = Array.from(corpus.phoneticMap.get(code));
+        if (matches.length > 0) {
+          fixedWords.push(matches[0]);
+          changedAny = true;
+          continue;
+        }
+      }
+      fixedWords.push(w);
+    }
+
+    if (changedAny) {
+      interpreted = fixedWords.join(" ");
+      wasInterpreted = true;
+    }
+  }
+
+  const tokens = normalizeQuery(query, options);
+
+  return {
+    original: query,
+    interpreted,
+    tokens,
+    wasInterpreted,
+  };
+}
 
 export function getImageThumbnailUrl(imageId, thumbnailBlob) {
   let url = imageThumbnailUrls.get(imageId);
@@ -214,6 +378,8 @@ export async function refreshCache() {
 
   cachedEntries = [...notes, ...images];
   cacheLoaded = true;
+  corpusVocabularyCache = null;
+  getCorpusVocabulary(cachedEntries);
   return cachedEntries;
 }
 
