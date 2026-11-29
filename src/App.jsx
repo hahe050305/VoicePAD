@@ -2,7 +2,7 @@
 import { useEffect, useState, useRef, useCallback } from "react";
 import { Capacitor } from "@capacitor/core";
 import { db, seedDemoData } from "./db.js";
-import { rankedSearch, fastSearch, lexicalSearch, refreshCache, getImageThumbnailUrl, setImageThumbnailUrl, getImageSource, resolveVoiceIntent } from "./search.js";
+import { rankedSearch, fastSearch, lexicalSearch, refreshCache, getImageThumbnailUrl, setImageThumbnailUrl, getImageSource } from "./search.js";
 import { performOCR, recognizeVehiclePlate, isPureImageText, extractVehiclePlate } from "./ocr.js";
 import { deriveTags } from "./tagger.js";
 import {
@@ -99,6 +99,7 @@ const [filteredEntries, setFilteredEntries] = useState([]);
   });
   const [showModelsPopup, setShowModelsPopup] = useState(false);
   const modelsPopupDismissedRef = useRef(false);
+  const bestVoiceHitsRef = useRef([]);
   const [showAiReadyBadge, setShowAiReadyBadge] = useState(false);
   const [manualNote, setManualNote] = useState("");
   const [autoTags, setAutoTags] = useState([]);
@@ -473,14 +474,13 @@ if (/^(uh|um|ah|er|eh|oh|\.|\,)$/.test(lower)) return;
 // Discard low-energy phantom activations
 if (!hasVoiceEnergy() && currentTranscript.length < 3) return;
 
-const liveIntent = resolveVoiceIntent(currentTranscript);
-const displayTranscript = liveIntent.interpreted || currentTranscript;
-setVoiceTranscript(displayTranscript);
+setVoiceTranscript(currentTranscript);
 setSearchMode("voice");
 
 // Instant local lexical match as words are spoken
 const instantHits = lexicalSearch(currentTranscript);
 if (instantHits.length > 0) {
+  bestVoiceHitsRef.current = instantHits;
   setFilteredEntries(instantHits);
 }
 
@@ -490,16 +490,20 @@ setIsSearching(true);
 searchDebounceRef.current = setTimeout(async () => {
   try {
     const result = await fastSearch(currentTranscript, (instantHit) => {
-      if (instantHit) {
+      if (instantHit && (!Array.isArray(instantHit) || instantHit.length > 0)) {
         const hits = Array.isArray(instantHit) ? instantHit : [instantHit];
+        bestVoiceHitsRef.current = hits;
         setFilteredEntries(hits);
         setIsSearching(false);
       }
     });
 
-      if (result) {
+      if (result && (!Array.isArray(result) || result.length > 0)) {
         const hits = Array.isArray(result) ? result : [result];
+        bestVoiceHitsRef.current = hits;
         setFilteredEntries(hits);
+      } else if (bestVoiceHitsRef.current.length > 0) {
+        setFilteredEntries(bestVoiceHitsRef.current);
       } else if (instantHits.length === 0) {
         setFilteredEntries([]);
       }
@@ -531,25 +535,25 @@ searchDebounceRef.current = setTimeout(async () => {
       if (isMoonshineReady()) {
         const text = (await transcribeCurrentAudioSnapshot()).trim();
         if (!cancelled && listeningRef.current && text) {
-          const liveIntent = resolveVoiceIntent(text);
-          const displayTranscript = liveIntent.interpreted || text;
-          setVoiceTranscript(displayTranscript);
+          setVoiceTranscript(text);
           setSearchMode("voice");
           const instantHits = lexicalSearch(text);
           if (instantHits.length > 0) {
+            bestVoiceHitsRef.current = instantHits;
             setFilteredEntries(instantHits);
           }
           try {
             const result = await fastSearch(text);
             if (!cancelled && listeningRef.current) {
-              if (result) {
-                setFilteredEntries(Array.isArray(result) ? result : [result]);
-              } else if (instantHits.length === 0) {
-                setFilteredEntries([]);
+              if (result && (!Array.isArray(result) || result.length > 0)) {
+                const hits = Array.isArray(result) ? result : [result];
+                bestVoiceHitsRef.current = hits;
+                setFilteredEntries(hits);
               }
+              // Latch: never wipe out bestVoiceHitsRef if trailing noise returns 0 hits
             }
           } catch {
-            // Keep lexical hits if vector search fails during live preview
+            // Keep lexical/latched hits if vector search fails during live preview
           }
         }
       }
@@ -581,21 +585,26 @@ try {
   const clean = (moonshineText || voiceTranscript).trim();
 
         if (clean) {
-          const intent = resolveVoiceIntent(clean);
-          const effectiveDisplay = intent.interpreted || clean;
-          setVoiceTranscript(effectiveDisplay);
+          setVoiceTranscript(clean);
           setSearchMode("voice");
           setIsSearching(true);
           try {
             const bestHit = await fastSearch(clean);
-            if (bestHit) {
-              setFilteredEntries(Array.isArray(bestHit) ? bestHit : [bestHit]);
+            if (bestHit && (!Array.isArray(bestHit) || bestHit.length > 0)) {
+              const hits = Array.isArray(bestHit) ? bestHit : [bestHit];
+              bestVoiceHitsRef.current = hits;
+              setFilteredEntries(hits);
+            } else if (bestVoiceHitsRef.current.length > 0) {
+              // Keep previously matched results if trailing background noise corrupted the final pass
+              setFilteredEntries(bestVoiceHitsRef.current);
             } else {
               setFilteredEntries([]);
             }
           } finally {
             setIsSearching(false);
           }
+        } else if (bestVoiceHitsRef.current.length > 0) {
+          setFilteredEntries(bestVoiceHitsRef.current);
         }
       } catch (err) {
         console.warn("[Moonshine] STT pass error, falling back to interim transcript:", err);
@@ -605,8 +614,10 @@ try {
     } else {
       listeningRef.current = true;
       speechRecognitionUnavailableRef.current = false;
+      bestVoiceHitsRef.current = [];
       setIsListening(true);
       setVoiceTranscript("");
+      setSearchMode("voice");
       try {
 // Start hardware-level noise reduction and 16kHz audio buffer capture
 void prewarmMoonshine();
@@ -630,6 +641,7 @@ await startAudioCapture();
   const clearVoiceSearch = () => {
     listeningRef.current = false;
     setIsListening(false);
+    bestVoiceHitsRef.current = [];
     try { recognizerRef.current?.stop(); } catch { /* Recognition may already be stopped. */ }
     setVoiceTranscript("");
     setSearchMode("all");
@@ -1539,24 +1551,32 @@ onClick={() => setOnboardingSlide((prev) => prev + 1)}
 <main className="w-full max-w-md flex flex-col items-center z-10">
   {/* Soft Ambient Voice Orb */}
   <div className="relative my-4 flex flex-col items-center">
-    {/* Conversational Floater Bubble */}
-    {(voiceTranscript || isListening) && (
+    {/* Conversational Floater Bubble — skip raw transcription, let semantic search speak */}
+    {(isListening || searchMode === "voice") && (
       <div className="absolute -top-11 z-20 flex flex-col items-center animate-in fade-in zoom-in-95 duration-200">
         <div className="px-3.5 py-1.5 bg-slate-900/90 text-white rounded-full shadow-2xl border border-white/10 flex items-center gap-2 backdrop-blur-xl">
-          <span className="w-1.5 h-1.5 rounded-full bg-indigo-400 animate-pulse" />
+          <span
+            className={`w-1.5 h-1.5 rounded-full ${
+              isListening ? "bg-indigo-400 animate-pulse" : "bg-emerald-400"
+            }`}
+          />
           <span className="text-xs font-medium tracking-tight truncate max-w-[200px]">
-            {voiceTranscript ? `"${voiceTranscript}"` : "Listening..."}
+            {isListening
+              ? filteredEntries.length > 0
+                ? "Matching memories..."
+                : "Listening..."
+              : filteredEntries.length > 0
+                ? `${filteredEntries.length} ${filteredEntries.length === 1 ? "memory" : "memories"} matched`
+                : "Voice search"}
           </span>
-          {voiceTranscript && (
-            <button
-              onClick={clearVoiceSearch}
-              className="text-slate-400 hover:text-white text-xs px-1 hover:bg-white/10 rounded-full transition"
-              title="Clear voice query"
-              aria-label="Clear voice query"
-            >
-              ✕
-            </button>
-          )}
+          <button
+            onClick={clearVoiceSearch}
+            className="text-slate-400 hover:text-white text-xs px-1 hover:bg-white/10 rounded-full transition"
+            title="Clear voice search"
+            aria-label="Clear voice search"
+          >
+            ✕
+          </button>
         </div>
       </div>
     )}
@@ -1717,7 +1737,7 @@ onClick={() => setOnboardingSlide((prev) => prev + 1)}
 <section className="w-full mt-6">
   <div className="flex items-center justify-between mb-3 px-1">
     <h2 className="text-xs font-medium text-slate-400">
-      {searchMode === "voice" && voiceTranscript.trim() ? (
+      {searchMode === "voice" ? (
         <span className="flex items-center gap-1.5 text-white/90">
           <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
           Voice Match
@@ -1728,7 +1748,7 @@ onClick={() => setOnboardingSlide((prev) => prev + 1)}
         "Recent Memories"
       )}
     </h2>
-    {searchMode === "voice" && voiceTranscript.trim() ? (
+    {searchMode === "voice" ? (
       <button
         onClick={clearVoiceSearch}
         className="text-[11px] text-indigo-400 hover:text-indigo-300 transition"
@@ -1753,13 +1773,13 @@ onClick={() => setOnboardingSlide((prev) => prev + 1)}
       </div>
     ))}
   </div>
-) : filteredEntries.length === 0 && (query.trim() || voiceTranscript.trim()) ? (
+) : filteredEntries.length === 0 && (query.trim() || searchMode === "voice") ? (
   <div className="py-12 text-center">
     <p className="text-slate-400 text-sm">
-      No memories found for "{voiceTranscript || query}"
+      {searchMode === "voice" ? "No memories matched your voice search" : `No memories found for "${query}"`}
     </p>
     <p className="text-slate-500 text-xs mt-1">
-      Try a different phrase or add a label to your photo.
+      {searchMode === "voice" ? "Try speaking a different phrase or keyword." : "Try a different phrase or add a label to your photo."}
     </p>
   </div>
 ) : (

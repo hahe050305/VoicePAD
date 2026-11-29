@@ -162,16 +162,18 @@ export function preparePcmForMoonshine(pcm16k, minSamples = 16000 * 0.2) {
   // Pure silence / dead mic
   if (peak < 0.002) return null;
 
-  // 2. Trim only true dead silence with generous 250ms padding so soft initial
-  // consonants (e.g. "b", "p", "k") are never clipped.
-  const threshold = Math.min(0.008, peak * 0.015);
-  const padSamples = 4000; // 250ms at 16kHz
+  // 2. Trim leading silence and trailing background noise.
+  // Keep start threshold low with 200ms padding so soft initial consonants (b, p, k)
+  // are never clipped; use a slightly firmer end threshold to cut trailing room noise.
+  const startThreshold = Math.min(0.008, peak * 0.015);
+  const endThreshold = Math.min(0.016, peak * 0.04);
+  const padSamples = 3200; // 200ms at 16kHz
   let start = 0;
-  while (start < centered.length && Math.abs(centered[start]) < threshold) {
+  while (start < centered.length && Math.abs(centered[start]) < startThreshold) {
     start++;
   }
   let end = centered.length - 1;
-  while (end > start && Math.abs(centered[end]) < threshold) {
+  while (end > start && Math.abs(centered[end]) < endThreshold) {
     end--;
   }
 
