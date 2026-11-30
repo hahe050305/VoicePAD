@@ -89,7 +89,10 @@ const [filteredEntries, setFilteredEntries] = useState([]);
   const [isTranscribing, setIsTranscribing] = useState(false);
   const [moonshineStatus, setMoonshineStatus] = useState({ state: "idle", progress: null, error: null });
   const [visionModelStatus, setVisionModelStatus] = useState({ state: "idle", progress: null, error: null });
-  const [ocrStatus, setOcrStatus] = useState({ state: "idle", progress: null, error: null });
+  // OCR starts as "queued" because it is intentionally delayed 4 s behind
+  // CLIP + Voice to allow progressive loading on mobile.
+  const [ocrStatus, setOcrStatus] = useState({ state: "queued", progress: null, error: null });
+  const [ocrQueued, setOcrQueued] = useState(true);
   const [modelsPreviouslyCached, setModelsPreviouslyCached] = useState(() => {
     try {
       return typeof window !== "undefined" && localStorage.getItem("voicepad_models_cached") === "true";
@@ -108,7 +111,9 @@ const [filteredEntries, setFilteredEntries] = useState([]);
   const isVisionLoading = visionModelStatus.state === "loading";
   const isOcrLoading = ocrStatus.state === "loading";
   const isMoonshineLoading = moonshineStatus.state === "loading";
-  const isAnyModelLoading = !modelsPreviouslyCached && (isVisionLoading || isOcrLoading || isMoonshineLoading);
+  // OCR may still be in its "queued" delay window — treat that as loading too
+  // so the status badge and popup reflect the full download in progress.
+  const isAnyModelLoading = !modelsPreviouslyCached && (isVisionLoading || isOcrLoading || isMoonshineLoading || ocrQueued);
   // Treat as "ready" once all workers report ready, OR if models were previously
   // cached (they warm up silently from cache — no need to wait for workers).
   const allModelsReady =
@@ -331,13 +336,30 @@ const loadEntries = useCallback(async () => { await seedDemoData();
     const unsubscribeOcrStatus = subscribeOcrStatus(setOcrStatus);
     const unsubscribeMoonshine = subscribeMoonshineStatus(setMoonshineStatus);
 
-    // Initialize CLIP, OCR, and Moonshine Voice downloads in parallel on startup
-    // so all 3 models are ready before the user interacts with camera or mic.
-    void prewarmVisionModel();
-    void prewarmOCR();
-    void prewarmMoonshine();
+    // Progressive model loading — avoids saturating the mobile network/memory
+    // bus that causes jitter when all three models download simultaneously.
+    //
+    // Phase 1 (after first paint): CLIP Vision + Voice — these gate the two
+    //   primary user interactions (camera & mic) so they load first.
+    // Phase 2 (4 s later): OCR — useful but not needed until the user opens a
+    //   captured image, so we give the first two models a head-start.
+    //
+    // Both phases are deferred via setTimeout(0) so the prewarm calls are
+    // enqueued after the current render/paint cycle, keeping the main thread
+    // free for scrolling, taps, and other UI interactions during download.
+    const phase1Timer = setTimeout(() => {
+      void prewarmVisionModel();
+      void prewarmMoonshine();
+    }, 0);
+
+    const phase2Timer = setTimeout(() => {
+      setOcrQueued(false);
+      void prewarmOCR();
+    }, 4000);
 
     return () => {
+      clearTimeout(phase1Timer);
+      clearTimeout(phase2Timer);
       unsubscribeVisionStatus();
       unsubscribeOcrStatus();
       unsubscribeMoonshine();
@@ -1502,9 +1524,9 @@ onClick={() => setOnboardingSlide((prev) => prev + 1)}
 
           {[
             { key: "clip", label: "CLIP Vision", status: visionModelStatus, barClass: "bg-indigo-400", trackClass: "bg-indigo-950/80" },
-            { key: "ocr", label: "OCR Text", status: ocrStatus, barClass: "bg-sky-400", trackClass: "bg-sky-950/80" },
+            { key: "ocr", label: "OCR Text", status: ocrStatus, barClass: "bg-sky-400", trackClass: "bg-sky-950/80", isQueued: ocrQueued },
             { key: "voice", label: "Voice STT", status: moonshineStatus, barClass: "bg-violet-400", trackClass: "bg-violet-950/80" },
-          ].map(({ key, label, status, barClass, trackClass }) => {
+          ].map(({ key, label, status, barClass, trackClass, isQueued }) => {
             const isReady = status.state === "ready" || modelsPreviouslyCached;
             const isError = status.state === "error";
             const pct = isReady ? 100 : Math.max(0, Math.min(100, status.progress ?? 0));
@@ -1518,16 +1540,18 @@ onClick={() => setOnboardingSlide((prev) => prev + 1)}
                         ? "text-emerald-400 font-semibold"
                         : isError
                           ? "text-amber-400"
-                          : "text-slate-400"
+                          : isQueued
+                            ? "text-slate-500"
+                            : "text-slate-400"
                     }
                   >
-                    {isReady ? "Ready ✓" : isError ? "Offline" : `${pct}%`}
+                    {isReady ? "Ready ✓" : isError ? "Offline" : isQueued ? "Queued…" : `${pct}%`}
                   </span>
                 </div>
                 <div className={`w-full h-1 rounded-full ${trackClass} overflow-hidden`}>
                   <div
-                    className={`h-full transition-all duration-200 ${isReady ? "bg-emerald-400" : isError ? "bg-amber-400/60" : barClass}`}
-                    style={{ width: `${isReady ? 100 : Math.max(status.state === "loading" ? 4 : 0, pct)}%` }}
+                    className={`h-full transition-all duration-200 ${isReady ? "bg-emerald-400" : isError ? "bg-amber-400/60" : isQueued ? "bg-slate-600" : barClass}`}
+                    style={{ width: `${isReady ? 100 : isQueued ? 0 : Math.max(status.state === "loading" ? 4 : 0, pct)}%` }}
                   />
                 </div>
               </div>
