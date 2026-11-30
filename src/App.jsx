@@ -78,6 +78,37 @@ export function shouldShowPredictive(entry) {
   return entry.clipFailed === true && isLowConfidenceDetection(entry);
 }
 
+// Smoothly interpolates a raw progress value (0-100) using rAF-based lerping
+// so progress bars glide between sparse worker events instead of snapping.
+// `speed` controls how fast the displayed value catches up: higher = faster.
+function useSmoothedProgress(target, speed = 0.07) {
+  const [display, setDisplay] = useState(0);
+  const rafRef = useRef(null);
+  const displayRef = useRef(0);
+
+  useEffect(() => {
+    if (rafRef.current) cancelAnimationFrame(rafRef.current);
+
+    function tick() {
+      const diff = target - displayRef.current;
+      if (Math.abs(diff) < 0.3) {
+        displayRef.current = target;
+        setDisplay(Math.round(target));
+        rafRef.current = null;
+        return;
+      }
+      displayRef.current += diff * speed;
+      setDisplay(Math.round(displayRef.current));
+      rafRef.current = requestAnimationFrame(tick);
+    }
+
+    rafRef.current = requestAnimationFrame(tick);
+    return () => { if (rafRef.current) cancelAnimationFrame(rafRef.current); };
+  }, [target, speed]);
+
+  return display;
+}
+
 export default function App() {
   const [query, setQuery] = useState("");
   const [voiceTranscript, setVoiceTranscript] = useState("");
@@ -121,6 +152,15 @@ const [filteredEntries, setFilteredEntries] = useState([]);
     (visionModelStatus.state === "ready" &&
       ocrStatus.state === "ready" &&
       moonshineStatus.state === "ready");
+
+  // Smooth out the raw progress values with rAF lerping so the bars glide
+  // between sparse worker events rather than snapping to each reported value.
+  const rawVisionPct  = visionModelStatus.state  === "ready" ? 100 : Math.max(0, Math.min(100, visionModelStatus.progress  ?? 0));
+  const rawOcrPct     = ocrStatus.state           === "ready" ? 100 : Math.max(0, Math.min(100, ocrStatus.progress          ?? 0));
+  const rawVoicePct   = moonshineStatus.state     === "ready" ? 100 : Math.max(0, Math.min(100, moonshineStatus.progress    ?? 0));
+  const smoothVisionPct = useSmoothedProgress(rawVisionPct);
+  const smoothOcrPct    = useSmoothedProgress(ocrQueued ? 0 : rawOcrPct);
+  const smoothVoicePct  = useSmoothedProgress(rawVoicePct);
 
   useEffect(() => {
     if (!modelsPreviouslyCached && isAnyModelLoading && !modelsPopupDismissedRef.current) {
@@ -1482,12 +1522,7 @@ onClick={() => setOnboardingSlide((prev) => prev + 1)}
       />
       <span className="tracking-tight">
         {isAnyModelLoading
-          ? `AI Models ${Math.round(
-              ((visionModelStatus.state === "ready" ? 100 : (visionModelStatus.progress ?? 0)) +
-                (ocrStatus.state === "ready" ? 100 : (ocrStatus.progress ?? 0)) +
-                (moonshineStatus.state === "ready" ? 100 : (moonshineStatus.progress ?? 0))) /
-                3
-            )}%`
+          ? `AI Models ${Math.round((smoothVisionPct + smoothOcrPct + smoothVoicePct) / 3)}%`
           : showAiReadyBadge
             ? "On-Device AI Active"
             : "AI Models"}
@@ -1523,13 +1558,15 @@ onClick={() => setOnboardingSlide((prev) => prev + 1)}
           </div>
 
           {[
-            { key: "clip", label: "CLIP Vision", status: visionModelStatus, barClass: "bg-indigo-400", trackClass: "bg-indigo-950/80" },
-            { key: "ocr", label: "OCR Text", status: ocrStatus, barClass: "bg-sky-400", trackClass: "bg-sky-950/80", isQueued: ocrQueued },
-            { key: "voice", label: "Voice STT", status: moonshineStatus, barClass: "bg-violet-400", trackClass: "bg-violet-950/80" },
-          ].map(({ key, label, status, barClass, trackClass, isQueued }) => {
+            { key: "clip",  label: "CLIP Vision", status: visionModelStatus, smoothPct: smoothVisionPct, barClass: "bg-indigo-400", trackClass: "bg-indigo-950/80" },
+            { key: "ocr",   label: "OCR Text",    status: ocrStatus,         smoothPct: smoothOcrPct,    barClass: "bg-sky-400",    trackClass: "bg-sky-950/80",    isQueued: ocrQueued },
+            { key: "voice", label: "Voice STT",   status: moonshineStatus,   smoothPct: smoothVoicePct,  barClass: "bg-violet-400", trackClass: "bg-violet-950/80" },
+          ].map(({ key, label, status, smoothPct, barClass, trackClass, isQueued }) => {
             const isReady = status.state === "ready" || modelsPreviouslyCached;
             const isError = status.state === "error";
-            const pct = isReady ? 100 : Math.max(0, Math.min(100, status.progress ?? 0));
+            // Use the smoothed value for display so the number increments
+            // gradually rather than jumping to each raw progress event.
+            const displayPct = isReady ? 100 : smoothPct;
             return (
               <div key={key} className="space-y-0.5">
                 <div className="flex items-center justify-between text-[10px]">
@@ -1545,13 +1582,13 @@ onClick={() => setOnboardingSlide((prev) => prev + 1)}
                             : "text-slate-400"
                     }
                   >
-                    {isReady ? "Ready ✓" : isError ? "Offline" : isQueued ? "Queued…" : `${pct}%`}
+                    {isReady ? "Ready ✓" : isError ? "Offline" : isQueued ? "Queued…" : `${displayPct}%`}
                   </span>
                 </div>
                 <div className={`w-full h-1 rounded-full ${trackClass} overflow-hidden`}>
                   <div
-                    className={`h-full transition-all duration-200 ${isReady ? "bg-emerald-400" : isError ? "bg-amber-400/60" : isQueued ? "bg-slate-600" : barClass}`}
-                    style={{ width: `${isReady ? 100 : isQueued ? 0 : Math.max(status.state === "loading" ? 4 : 0, pct)}%` }}
+                    className={`h-full transition-[width] duration-700 ease-out ${isReady ? "bg-emerald-400" : isError ? "bg-amber-400/60" : isQueued ? "bg-slate-600" : barClass}`}
+                    style={{ width: `${isReady ? 100 : isQueued ? 0 : Math.max(status.state === "loading" ? 4 : 0, displayPct)}%` }}
                   />
                 </div>
               </div>
