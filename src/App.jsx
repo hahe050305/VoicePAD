@@ -997,46 +997,10 @@ const extractTagsFromText = (text) => { if (!text || !text.trim()) return ["#ima
 
             let currentOcrText = "";
             let currentPlate = null;
-
-            // 1. Immediate OCR: Fires concurrently on tick 0 with zero disk wait
-            const ocrPromise = (async () => {
-              try {
-                const ocrResult = await performOCR(file);
-                const extractedText = typeof ocrResult === "string" ? ocrResult : (ocrResult?.text || "");
-                currentPlate = typeof ocrResult === "object" && ocrResult?.plate ? ocrResult.plate : null;
-                const structuredIds = typeof ocrResult === "object" && Array.isArray(ocrResult?.structuredIds) ? ocrResult.structuredIds : [];
-                const cleanText = extractedText.trim();
-                currentOcrText = currentPlate && !cleanText.includes(currentPlate)
-                  ? `${currentPlate}\n${cleanText}`.trim()
-                  : cleanText;
-
-                const textTags = cleanText ? deriveTags(cleanText) : [];
-                const idTags = structuredIds.map((id) => `#${id.value.toLowerCase()}`);
-                const plateTags = currentPlate ? ["#vehicle", `#${currentPlate.replace(/\s+/g, "").toLowerCase()}`] : [];
-                const docTags = structuredIds.length > 0 ? ["#document"] : [];
-
-                const ocrTags = Array.from(new Set([
-                  ...textTags,
-                  ...plateTags,
-                  ...docTags,
-                  ...idTags,
-                  "#photo",
-                ])).filter(isValidTag);
-
-                // Update the UI card immediately with OCR results as soon as ready
-                await syncCard({
-                  ocr: currentOcrText,
-                  isPureImage: !currentPlate && structuredIds.length === 0 && (currentOcrText.length === 0 || isPureImageText(currentOcrText)),
-                  tags: ocrTags.length > 0 ? ocrTags : ["#photo"],
-                });
-              } catch (ocrErr) {
-                console.warn("[Vision] OCR detection pass failed:", ocrErr);
-              }
-            })();
-
-            // 2. Storage preparation & thumbnail generation in parallel
             let generatedThumbnail = null;
-            const optimizePromise = prepareImageForStorage(file)
+
+            // 1. Storage preparation & thumbnail generation first so generatedThumbnail is ready
+            await prepareImageForStorage(file)
               .then(async ({ optimizedBlob, thumbnailBlob }) => {
                 generatedThumbnail = thumbnailBlob;
                 const patch = { imageBlob: optimizedBlob };
@@ -1062,9 +1026,7 @@ const extractTagsFromText = (text) => { if (!text || !text.trim()) return ["#ima
                 console.warn("[Vision] Image optimization skipped:", optimizationError);
               });
 
-            await Promise.all([ocrPromise, optimizePromise]);
-
-            // 3. Fast CLIP embedding (non-blocking: skip waiting if CLIP is still downloading)
+            // 2. CLIP embedding fires immediately after thumbnail preparation
             if (isVisionModelReady()) {
               try {
                 const imageForClip = generatedThumbnail || file;
@@ -1089,6 +1051,40 @@ const extractTagsFromText = (text) => { if (!text || !text.trim()) return ["#ima
               } catch (embedErr) {
                 console.warn("[Vision] CLIP embedding pass failed:", embedErr);
               }
+            }
+
+            // 3. OCR fires after CLIP finishes
+            try {
+              const ocrResult = await performOCR(file);
+              const extractedText = typeof ocrResult === "string" ? ocrResult : (ocrResult?.text || "");
+              currentPlate = typeof ocrResult === "object" && ocrResult?.plate ? ocrResult.plate : null;
+              const structuredIds = typeof ocrResult === "object" && Array.isArray(ocrResult?.structuredIds) ? ocrResult.structuredIds : [];
+              const cleanText = extractedText.trim();
+              currentOcrText = currentPlate && !cleanText.includes(currentPlate)
+                ? `${currentPlate}\n${cleanText}`.trim()
+                : cleanText;
+
+              const textTags = cleanText ? deriveTags(cleanText) : []; 
+              const idTags = structuredIds.map((id) => `#${id.value.toLowerCase()}`);
+              const plateTags = currentPlate ? ["#vehicle", `#${currentPlate.replace(/\s+/g, "").toLowerCase()}`] : [];
+              const docTags = structuredIds.length > 0 ? ["#document"] : [];
+
+              const ocrTags = Array.from(new Set([
+                ...textTags,
+                ...plateTags,
+                ...docTags,
+                ...idTags,
+                "#photo",
+              ])).filter(isValidTag);
+
+              // Update the UI card with OCR results as soon as ready
+              await syncCard({
+                ocr: currentOcrText,
+                isPureImage: !currentPlate && structuredIds.length === 0 && (currentOcrText.length === 0 || isPureImageText(currentOcrText)),
+                tags: ocrTags.length > 0 ? ocrTags : ["#photo"],
+              });
+            } catch (ocrErr) {
+              console.warn("[Vision] OCR detection pass failed:", ocrErr);
             }
 
             // Low-confidence check: Did CLIP / OCR fail to classify or find a specific object?
