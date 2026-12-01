@@ -314,9 +314,7 @@ getImageSource(selectedEntry.id)
     };
   }, [selectedEntry?.id, selectedEntry?.type]);
 
-  const recognizerRef = useRef(null);
   const listeningRef = useRef(false);
-  const speechRecognitionUnavailableRef = useRef(false);
   const audioStreamRef = useRef(null);
   const audioContextRef = useRef(null);
   const audioAnalyserRef = useRef(null);
@@ -467,7 +465,7 @@ audioAnalyserRef.current = analyser;
       }
       return stream;
     } catch (err) {
-      console.warn("[AudioPipeline] Could not start hardware audio filter, using direct recognizer:", err);
+      console.warn("[AudioPipeline] Could not start hardware audio filter:", err);
       return null;
     }
   }, []);
@@ -486,213 +484,72 @@ for (let i = 0; i < buffer.length; i++) { const normalized = (buffer[i] - 128) /
 return rms > 0.012;
   }, []);
 
-// ── Voice recognition ────────────────────────────────────────────────────────
-useEffect(() => { const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SpeechRecognition) return;
-
-const recognizer = new SpeechRecognition();
-      recognizer.continuous = true;
-recognizer.interimResults = true;
-recognizer.lang = "en-US";
-
-recognizer.onstart = () => {
-  if (listeningRef.current) setIsListening(true);
-  else recognizer.stop();
-};
-
-recognizer.onend = () => {
-  // Browser speech recognition often ends after a short silence even when the
-  // user is still recording with Moonshine. Restart only the live preview.
-  if (listeningRef.current && !speechRecognitionUnavailableRef.current) {
-    window.setTimeout(() => {
-      if (!listeningRef.current || speechRecognitionUnavailableRef.current) return;
-      try { recognizer.start(); } catch { /* The recognizer may still be closing. */ }
-    }, 150);
-  }
-  // Do not stop the audio pipeline here; recording continues until manual toggle.
-};
-
-recognizer.onerror = (e) => {
-  console.debug("Speech recognition error:", e.error);
-  if (["not-allowed", "service-not-allowed", "audio-capture", "network"].includes(e.error)) {
-    // Web Speech is only an optional live transcript; keep Moonshine recording.
-    speechRecognitionUnavailableRef.current = true;
-  }
-};
-
-recognizer.onresult = (e) => {
-  let currentTranscript = "";
-  for (let i = 0; i < e.results.length; i++) {
-    currentTranscript += e.results[i][0].transcript + " ";
-  }
-  currentTranscript = currentTranscript.trim();
-
-      if (!currentTranscript) return;
-
-// Filter phantom noise syllables caused by fan drone, breath, or room echo
-const lower = currentTranscript.toLowerCase();
-if (/^(uh|um|ah|er|eh|oh|\.|\,)$/.test(lower)) return;
-
-// Discard low-energy phantom activations
-if (!hasVoiceEnergy() && currentTranscript.length < 3) return;
-
-setVoiceTranscript(currentTranscript);
-setSearchMode("voice");
-
-// Instant local lexical match as words are spoken
-const instantHits = lexicalSearch(currentTranscript);
-if (instantHits.length > 0) {
-  bestVoiceHitsRef.current = instantHits;
-  setFilteredEntries(instantHits);
-}
-
-if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
-setIsSearching(true);
-
-searchDebounceRef.current = setTimeout(async () => {
-  try {
-    const result = await fastSearch(currentTranscript, (instantHit) => {
-      if (instantHit && (!Array.isArray(instantHit) || instantHit.length > 0)) {
-        const hits = Array.isArray(instantHit) ? instantHit : [instantHit];
-        bestVoiceHitsRef.current = hits;
-        setFilteredEntries(hits);
-        setIsSearching(false);
-      }
-    });
-
-      if (result && (!Array.isArray(result) || result.length > 0)) {
-        const hits = Array.isArray(result) ? result : [result];
-        bestVoiceHitsRef.current = hits;
-        setFilteredEntries(hits);
-      } else if (bestVoiceHitsRef.current.length > 0) {
-        setFilteredEntries(bestVoiceHitsRef.current);
-      } else if (instantHits.length === 0) {
-        setFilteredEntries([]);
-      }
-    } finally {
-      setIsSearching(false);
-    }
-  }, 50);
-};
-
-    recognizerRef.current = recognizer;
-
+  // Clean up audio capture and pipelines on unmount
+  useEffect(() => {
     return () => {
       listeningRef.current = false;
-      try { recognizer.stop(); } catch { /* The recognizer may already be stopped. */ }
       cancelAudioCapture();
       stopAudioPipeline();
     };
-  }, [hasVoiceEnergy, stopAudioPipeline]);
-
-  // Live offline Moonshine transcription while recording so filtering works
-  // even when browser Web Speech API is unavailable, offline, or blocked by getUserMedia.
-  useEffect(() => {
-    if (!isListening) return undefined;
-    let cancelled = false;
-    let timeoutId = null;
-
-    const runLivePass = async () => {
-      if (cancelled || !listeningRef.current) return;
-      if (isMoonshineReady()) {
-        const text = (await transcribeCurrentAudioSnapshot()).trim();
-        if (!cancelled && listeningRef.current && text) {
-          setVoiceTranscript(text);
-          setSearchMode("voice");
-          const instantHits = lexicalSearch(text);
-          if (instantHits.length > 0) {
-            bestVoiceHitsRef.current = instantHits;
-            setFilteredEntries(instantHits);
-          }
-          try {
-            const result = await fastSearch(text);
-            if (!cancelled && listeningRef.current) {
-              if (result && (!Array.isArray(result) || result.length > 0)) {
-                const hits = Array.isArray(result) ? result : [result];
-                bestVoiceHitsRef.current = hits;
-                setFilteredEntries(hits);
-              }
-              // Latch: never wipe out bestVoiceHitsRef if trailing noise returns 0 hits
-            }
-          } catch {
-            // Keep lexical/latched hits if vector search fails during live preview
-          }
-        }
-      }
-      if (!cancelled && listeningRef.current) {
-        timeoutId = window.setTimeout(runLivePass, 300);
-      }
-    };
-
-    timeoutId = window.setTimeout(runLivePass, 300);
-
-    return () => {
-      cancelled = true;
-      if (timeoutId !== null) window.clearTimeout(timeoutId);
-    };
-  }, [isListening]);
+  }, [stopAudioPipeline]);
 
   const toggleListening = async () => {
     if (listeningRef.current) {
       listeningRef.current = false;
       setIsListening(false);
-      try {
-        recognizerRef.current?.stop();
-      } catch {}
+      setIsTranscribing(true);
 
-setIsTranscribing(true);
-try {
-  // Transcribe noise-robust 16kHz PCM audio with Moonshine
-  const moonshineText = await stopAudioCaptureAndTranscribe();
-  const clean = (moonshineText || voiceTranscript).trim();
+      try {
+        // Transcribe noise-robust 16kHz PCM audio with Moonshine
+        const moonshineText = await stopAudioCaptureAndTranscribe();
+        const clean = (moonshineText || "").trim();
 
         if (clean) {
           setVoiceTranscript(clean);
           setSearchMode("voice");
           setIsSearching(true);
           try {
-            const bestHit = await fastSearch(clean);
+            // Disallow dumping all DB entries if query has no tokens (allowAllOnEmpty: false)
+            const bestHit = await fastSearch(clean, { allowAllOnEmpty: false });
             if (bestHit && (!Array.isArray(bestHit) || bestHit.length > 0)) {
               const hits = Array.isArray(bestHit) ? bestHit : [bestHit];
               bestVoiceHitsRef.current = hits;
               setFilteredEntries(hits);
-            } else if (bestVoiceHitsRef.current.length > 0) {
-              // Keep previously matched results if trailing background noise corrupted the final pass
-              setFilteredEntries(bestVoiceHitsRef.current);
             } else {
+              bestVoiceHitsRef.current = [];
               setFilteredEntries([]);
             }
           } finally {
             setIsSearching(false);
           }
-        } else if (bestVoiceHitsRef.current.length > 0) {
-          setFilteredEntries(bestVoiceHitsRef.current);
+        } else {
+          // Never present every record as a voice match when nothing was recognized
+          bestVoiceHitsRef.current = [];
+          setVoiceTranscript("");
+          setFilteredEntries([]);
         }
       } catch (err) {
-        console.warn("[Moonshine] STT pass error, falling back to interim transcript:", err);
+        console.warn("[Moonshine] STT pass error:", err);
+        bestVoiceHitsRef.current = [];
+        setFilteredEntries([]);
       } finally {
         setIsTranscribing(false);
       }
     } else {
       listeningRef.current = true;
-      speechRecognitionUnavailableRef.current = false;
       bestVoiceHitsRef.current = [];
       setIsListening(true);
       setVoiceTranscript("");
       setSearchMode("voice");
       try {
-// Start hardware-level noise reduction and 16kHz audio buffer capture
-void prewarmMoonshine();
-await startAudioCapture();
+        // Start hardware-level noise reduction and 16kHz audio buffer capture
+        void prewarmMoonshine();
+        await startAudioCapture();
         if (!listeningRef.current) {
           cancelAudioCapture();
-          return;
         }
-        try {
-          recognizerRef.current?.start();
-        } catch {
-// WebSpeech is optional live preview helper
-} } catch (err) { console.error("[Moonshine] Failed to activate microphone:", err);
+      } catch (err) {
+        console.error("[Moonshine] Failed to activate microphone:", err);
         listeningRef.current = false;
         setIsListening(false);
         cancelAudioCapture();
@@ -704,7 +561,6 @@ await startAudioCapture();
     listeningRef.current = false;
     setIsListening(false);
     bestVoiceHitsRef.current = [];
-    try { recognizerRef.current?.stop(); } catch { /* Recognition may already be stopped. */ }
     setVoiceTranscript("");
     setSearchMode("all");
     setFilteredEntries(allEntries.slice(0, 20));

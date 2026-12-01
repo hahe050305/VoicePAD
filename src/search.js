@@ -521,12 +521,13 @@ function scoreEntry(entry, tokens) {
   return score;
 }
 
-export function lexicalSearch(rawQuery) {
+export function lexicalSearch(rawQuery, options = {}) {
+  const allowAllOnEmpty = options.allowAllOnEmpty ?? true;
   if (!rawQuery || !rawQuery.trim()) {
-    return [...cachedEntries].sort((a, b) => b.timestamp - a.timestamp);
+    return allowAllOnEmpty ? [...cachedEntries].sort((a, b) => b.timestamp - a.timestamp) : [];
   }
 
-  const tokens = normalizeQuery(rawQuery);
+  const tokens = normalizeQuery(rawQuery, options);
   if (tokens.length === 0) return [];
 
   const rawHits = [];
@@ -541,16 +542,17 @@ export function lexicalSearch(rawQuery) {
   return filterBestOrSimilarMatches(rawHits);
 }
 
-export async function rankedSearch(rawQuery) {
+export async function rankedSearch(rawQuery, options = {}) {
   if (!cacheLoaded || cachedEntries.length === 0) {
     await refreshCache();
   }
 
+  const allowAllOnEmpty = options.allowAllOnEmpty ?? true;
   if (!rawQuery || !rawQuery.trim()) {
-    return [...cachedEntries].sort((a, b) => b.timestamp - a.timestamp);
+    return allowAllOnEmpty ? [...cachedEntries].sort((a, b) => b.timestamp - a.timestamp) : [];
   }
 
-  const tokens = normalizeQuery(rawQuery);
+  const tokens = normalizeQuery(rawQuery, options);
 
   // If the vision model is not ready (still downloading, idle, or errored),
   // do NOT stall the user — skip vector embed and return instant lexical results!
@@ -638,15 +640,23 @@ export function filterBestOrSimilarMatches(matches) {
   return sorted.filter((item) => (item._score ?? item.score ?? 0) >= cutoff);
 }
 
-export async function fastSearch(rawQuery, onProgressHit = null) {
+export async function fastSearch(rawQuery, onProgressHit = null, options = {}) {
+  // Support both (rawQuery, onProgressHit, options) and (rawQuery, options)
+  let actualOptions = options;
+  let progressCb = onProgressHit;
+  if (onProgressHit && typeof onProgressHit === "object" && typeof onProgressHit !== "function") {
+    actualOptions = onProgressHit;
+    progressCb = null;
+  }
+
   if (!cacheLoaded || cachedEntries.length === 0) {
     await refreshCache();
   }
 
   // Instant lexical pass (0ms latency for speech/text)
-  const initialHits = lexicalSearch(rawQuery);
-  if (initialHits.length > 0 && typeof onProgressHit === "function") {
-    onProgressHit(initialHits);
+  const initialHits = lexicalSearch(rawQuery, actualOptions);
+  if (initialHits.length > 0 && typeof progressCb === "function") {
+    progressCb(initialHits);
   }
 
   // If model is downloading or not ready, return instant lexical hits immediately!
@@ -655,5 +665,5 @@ export async function fastSearch(rawQuery, onProgressHit = null) {
   }
 
   // Refined multimodal vector search (when CLIP model is ready)
-  return await rankedSearch(rawQuery);
+  return await rankedSearch(rawQuery, actualOptions);
 }

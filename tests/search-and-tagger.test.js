@@ -140,3 +140,17 @@ test("resolveVoiceIntent interprets mangled speech into high-confidence intent a
   assert.ok(intent.tokens.includes("#vehicle"));
 });
 
+test("lexicalSearch respects allowAllOnEmpty option to prevent dumping db on voice search", async () => {
+  const { lexicalSearch } = await import("../src/search.js");
+  // Default behavior for manual search / general queries:
+  const allHits = lexicalSearch("");
+  assert.ok(Array.isArray(allHits));
+
+  // Voice search explicit behavior:
+  const voiceHits = lexicalSearch("", { allowAllOnEmpty: false });
+  assert.deepEqual(voiceHits, [], "Should return empty array when allowAllOnEmpty is false");
+
+  const whitespaceVoiceHits = lexicalSearch("   ", { allowAllOnEmpty: false });
+  assert.deepEqual(whitespaceVoiceHits, [], "Should return empty array for whitespace when allowAllOnEmpty is false");
+});
+
