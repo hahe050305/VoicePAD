@@ -82,9 +82,9 @@ export function shouldShowPredictive(entry) {
 // so progress bars glide between sparse worker events instead of snapping.
 // `speed` controls how fast the displayed value catches up: higher = faster.
 function useSmoothedProgress(target, speed = 0.07) {
-  const [display, setDisplay] = useState(0);
+  const [display, setDisplay] = useState(target);
   const rafRef = useRef(null);
-  const displayRef = useRef(0);
+  const displayRef = useRef(target);
 
   useEffect(() => {
     if (rafRef.current) cancelAnimationFrame(rafRef.current);
@@ -155,12 +155,13 @@ const [filteredEntries, setFilteredEntries] = useState([]);
 
   // Smooth out the raw progress values with rAF lerping so the bars glide
   // between sparse worker events rather than snapping to each reported value.
-  const rawVisionPct  = visionModelStatus.state  === "ready" ? 100 : Math.max(0, Math.min(100, visionModelStatus.progress  ?? 0));
-  const rawOcrPct     = ocrStatus.state           === "ready" ? 100 : Math.max(0, Math.min(100, ocrStatus.progress          ?? 0));
-  const rawVoicePct   = moonshineStatus.state     === "ready" ? 100 : Math.max(0, Math.min(100, moonshineStatus.progress    ?? 0));
-  const smoothVisionPct = useSmoothedProgress(rawVisionPct);
-  const smoothOcrPct    = useSmoothedProgress(ocrQueued ? 0 : rawOcrPct);
-  const smoothVoicePct  = useSmoothedProgress(rawVoicePct);
+  // When models are already cached, keep raw targets at 100 so bars don't climb again.
+  const rawVisionPct  = (modelsPreviouslyCached || visionModelStatus.state === "ready") ? 100 : Math.max(0, Math.min(100, visionModelStatus.progress ?? 0));
+  const rawOcrPct     = (modelsPreviouslyCached || ocrStatus.state         === "ready") ? 100 : Math.max(0, Math.min(100, ocrStatus.progress         ?? 0));
+  const rawVoicePct   = (modelsPreviouslyCached || moonshineStatus.state   === "ready") ? 100 : Math.max(0, Math.min(100, moonshineStatus.progress   ?? 0));
+  const smoothVisionPct = useSmoothedProgress(rawVisionPct, 0.01);
+  const smoothOcrPct    = useSmoothedProgress(modelsPreviouslyCached ? 100 : (ocrQueued ? 0 : rawOcrPct));
+  const smoothVoicePct  = useSmoothedProgress(rawVoicePct, 0.01);
 
   useEffect(() => {
     if (!modelsPreviouslyCached && isAnyModelLoading && !modelsPopupDismissedRef.current) {
@@ -199,13 +200,13 @@ const [filteredEntries, setFilteredEntries] = useState([]);
   const [editingError, setEditingError] = useState("");
 
 // Card-level Voice Note & Quick Manual Labeling Fallback state
-const [recordingCardId, setRecordingCardId] = useState(null);
+  const [recordingCardId, setRecordingCardId] = useState(null);
   const cardRecognizerRef = useRef(null);
   const [quickLabelingId, setQuickLabelingId] = useState(null);
   const [quickLabelInput, setQuickLabelInput] = useState("");
 
 // Ephemeral Quick Anchor Toast (triggered right upon photo snap)
-const [quickAnchorToast, setQuickAnchorToast] = useState(null);
+  const [quickAnchorToast, setQuickAnchorToast] = useState(null);
 
 // Zoom modal state — entry selected by clicking a card
   const [selectedEntry, setSelectedEntry] = useState(null);

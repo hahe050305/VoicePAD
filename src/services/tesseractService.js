@@ -37,13 +37,21 @@ function resetIdleTimer(worker) {
   }, idleTimeout);
 }
 
+const INIT_STAGE_RANGES = {
+  "loading tesseract core": [0, 25],
+  "initializing tesseract": [25, 50],
+  "loading language traineddata": [50, 85],
+  "initializing api": [85, 99],
+};
+
 export async function getTesseractWorker() {
   if (!workerPromise) {
     updateOcrStatus({ state: "loading", progress: 0, error: null });
     workerPromise = createWorker("eng", 1, {
-      // Load eng.traineddata from the app's own bundle (public/eng.traineddata)
-      // so it works fully offline — no CDN fetch needed after the first install.
+      // Load uncompressed eng.traineddata from public/eng.traineddata
+      // so it works fully offline without CDN fetches or gzip mismatch.
       langPath: "/",
+      gzip: false,
       logger: (message) => {
         if (message.status === "recognizing text" && activeProgress) {
           activeProgress(Math.round((message.progress || 0) * 100));
@@ -52,7 +60,13 @@ export async function getTesseractWorker() {
           typeof message.progress === "number" &&
           message.status !== "recognizing text"
         ) {
-          updateOcrStatus({ state: "loading", progress: Math.round(message.progress * 100) });
+          const range = INIT_STAGE_RANGES[message.status];
+          const raw = Math.max(0, Math.min(1, message.progress));
+          const mapped = range
+            ? Math.round(range[0] + raw * (range[1] - range[0]))
+            : Math.min(99, Math.round(raw * 99));
+          const monotonic = Math.max(ocrStatus.progress ?? 0, Math.min(99, mapped));
+          updateOcrStatus({ state: "loading", progress: monotonic });
         }
       },
     })
