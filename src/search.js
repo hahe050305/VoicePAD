@@ -127,6 +127,7 @@ const imageThumbnailUrls = new Map();
 
 let corpusVocabularyCache = null;
 let lastCorpusEntriesLength = -1;
+let lastCorpusEntriesRef = null;
 
 /**
  * Builds or retrieves the active closed-world vocabulary from the user's stored entries.
@@ -134,7 +135,11 @@ let lastCorpusEntriesLength = -1;
  */
 export function getCorpusVocabulary(entries = cachedEntries) {
   const currentEntries = Array.isArray(entries) ? entries : cachedEntries;
-  if (corpusVocabularyCache && currentEntries.length === lastCorpusEntriesLength) {
+  if (
+    corpusVocabularyCache &&
+    currentEntries === lastCorpusEntriesRef &&
+    currentEntries.length === lastCorpusEntriesLength
+  ) {
     return corpusVocabularyCache;
   }
 
@@ -184,6 +189,7 @@ export function getCorpusVocabulary(entries = cachedEntries) {
     allDetected,
   };
   lastCorpusEntriesLength = currentEntries.length;
+  lastCorpusEntriesRef = currentEntries;
   return corpusVocabularyCache;
 }
 
@@ -243,12 +249,32 @@ export function normalizeQuery(query, options = {}) {
     }
 
     // Phonetic match against active corpus
+    let matchedPhonetic = false;
     if (corpus.phoneticMap.size > 0 && term.length >= 3) {
       const code = phoneticCode(term);
       if (code && corpus.phoneticMap.has(code)) {
         for (const matchedWord of corpus.phoneticMap.get(code)) {
           corpusExpanded.add(matchedWord);
+          matchedPhonetic = true;
         }
+      }
+    }
+
+    // Soft corpus fuzzy fallback for longer STT-mangled words (>= 5 chars)
+    if (!matchedPhonetic && !corpus.terms.has(term) && term.length >= 5 && corpus.terms.size > 0) {
+      let bestCorpusTerm = null;
+      let bestDist = 3;
+      for (const candidate of corpus.terms) {
+        if (candidate.length < 4) continue;
+        const d = editDistanceAtMost(term, candidate, 2);
+        if (d < bestDist) {
+          bestDist = d;
+          bestCorpusTerm = candidate;
+          if (d === 1) break;
+        }
+      }
+      if (bestCorpusTerm) {
+        corpusExpanded.add(bestCorpusTerm);
       }
     }
   }
@@ -558,7 +584,8 @@ export async function rankedSearch(rawQuery, options = {}) {
   // do NOT stall the user — skip vector embed and return instant lexical results!
   let queryVector = null;
   if (isVisionModelReady()) {
-    queryVector = await embedText(rawQuery, { timeout: 150 }).catch(() => null);
+    const vectorTimeout = options.vectorTimeout ?? 150;
+    queryVector = await embedText(rawQuery, { timeout: vectorTimeout }).catch(() => null);
   }
 
   const topMatches = [];
@@ -580,10 +607,12 @@ export async function rankedSearch(rawQuery, options = {}) {
     ) {
       const sim = cosineSimilarity(queryVector, entry.embedding);
       // If there's already lexical/tag relevance (score > 0), boost with moderate sim >= 0.20.
-      // If purely visual discovery (score === 0), require higher confidence sim >= 0.25 to prevent false matches.
-      const threshold = score > 0 ? 0.20 : 0.25;
+      // If purely visual discovery (score === 0), require sim >= 0.24 and scale by 550
+      // so confident visual matches (>= 0.286) clear MIN_SCORE = 25.
+      const threshold = score > 0 ? 0.20 : 0.24;
       if (sim >= threshold) {
-        const vectorPoints = Math.round((sim - threshold) * 450);
+        const vectorScale = score > 0 ? 450 : 550;
+        const vectorPoints = Math.round((sim - threshold) * vectorScale);
         score += vectorPoints;
       }
     }

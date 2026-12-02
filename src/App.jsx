@@ -494,48 +494,54 @@ return rms > 0.012;
     };
   }, [stopAudioPipeline]);
 
+  const finishVoiceCapture = useCallback(async () => {
+    if (!listeningRef.current) return;
+    listeningRef.current = false;
+    setIsListening(false);
+    setIsTranscribing(true);
+
+    try {
+      // Transcribe noise-robust 16kHz PCM audio with Moonshine
+      const moonshineText = await stopAudioCaptureAndTranscribe();
+      const clean = (moonshineText || "").trim();
+
+      if (clean) {
+        setVoiceTranscript(clean);
+        setSearchMode("voice");
+        setIsSearching(true);
+        try {
+          // Disallow dumping all DB entries if query has no tokens (allowAllOnEmpty: false)
+          // Allow 600ms for CLIP text embedding so visual matches participate on mobile WASM.
+          const bestHit = await fastSearch(clean, { allowAllOnEmpty: false, vectorTimeout: 600 });
+          if (bestHit && (!Array.isArray(bestHit) || bestHit.length > 0)) {
+            const hits = Array.isArray(bestHit) ? bestHit : [bestHit];
+            bestVoiceHitsRef.current = hits;
+            setFilteredEntries(hits);
+          } else {
+            bestVoiceHitsRef.current = [];
+            setFilteredEntries([]);
+          }
+        } finally {
+          setIsSearching(false);
+        }
+      } else {
+        // Never present every record as a voice match when nothing was recognized
+        bestVoiceHitsRef.current = [];
+        setVoiceTranscript("");
+        setFilteredEntries([]);
+      }
+    } catch (err) {
+      console.warn("[Moonshine] STT pass error:", err);
+      bestVoiceHitsRef.current = [];
+      setFilteredEntries([]);
+    } finally {
+      setIsTranscribing(false);
+    }
+  }, []);
+
   const toggleListening = async () => {
     if (listeningRef.current) {
-      listeningRef.current = false;
-      setIsListening(false);
-      setIsTranscribing(true);
-
-      try {
-        // Transcribe noise-robust 16kHz PCM audio with Moonshine
-        const moonshineText = await stopAudioCaptureAndTranscribe();
-        const clean = (moonshineText || "").trim();
-
-        if (clean) {
-          setVoiceTranscript(clean);
-          setSearchMode("voice");
-          setIsSearching(true);
-          try {
-            // Disallow dumping all DB entries if query has no tokens (allowAllOnEmpty: false)
-            const bestHit = await fastSearch(clean, { allowAllOnEmpty: false });
-            if (bestHit && (!Array.isArray(bestHit) || bestHit.length > 0)) {
-              const hits = Array.isArray(bestHit) ? bestHit : [bestHit];
-              bestVoiceHitsRef.current = hits;
-              setFilteredEntries(hits);
-            } else {
-              bestVoiceHitsRef.current = [];
-              setFilteredEntries([]);
-            }
-          } finally {
-            setIsSearching(false);
-          }
-        } else {
-          // Never present every record as a voice match when nothing was recognized
-          bestVoiceHitsRef.current = [];
-          setVoiceTranscript("");
-          setFilteredEntries([]);
-        }
-      } catch (err) {
-        console.warn("[Moonshine] STT pass error:", err);
-        bestVoiceHitsRef.current = [];
-        setFilteredEntries([]);
-      } finally {
-        setIsTranscribing(false);
-      }
+      await finishVoiceCapture();
     } else {
       listeningRef.current = true;
       bestVoiceHitsRef.current = [];
@@ -544,8 +550,15 @@ return rms > 0.012;
       setSearchMode("voice");
       try {
         // Start hardware-level noise reduction and 16kHz audio buffer capture
+        // with automatic end-of-speech silence detection (1s) + 6s safety ceiling.
         void prewarmMoonshine();
-        await startAudioCapture();
+        await startAudioCapture({
+          silenceDurationMs: 1000,
+          maxDurationMs: 6000,
+          onSpeechEnd: () => {
+            void finishVoiceCapture();
+          },
+        });
         if (!listeningRef.current) {
           cancelAudioCapture();
         }

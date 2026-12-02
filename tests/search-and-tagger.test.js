@@ -154,3 +154,18 @@ test("lexicalSearch respects allowAllOnEmpty option to prevent dumping db on voi
   assert.deepEqual(whitespaceVoiceHits, [], "Should return empty array for whitespace when allowAllOnEmpty is false");
 });
 
+test("normalizeQuery recovers slight STT misspellings via soft corpus fuzzy fallback", () => {
+  const mockEntries = [
+    {
+      id: "img-receipt",
+      type: "image",
+      label: "Pharmacy receipt",
+      tags: ["#receipt"],
+      detectedObjects: [],
+      ocr: "Total 42.00",
+    },
+  ];
+  const tokens = normalizeQuery("phrmacy", { entries: mockEntries });
+  assert.ok(tokens.includes("pharmacy"), "Should recover 'pharmacy' from 'phrmacy' via corpus fuzzy fallback");
+});
+

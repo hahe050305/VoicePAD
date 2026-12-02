@@ -105,6 +105,7 @@ let activeAudioContext = null;
 let activeMediaStream = null;
 let activeProcessor = null;
 let activeMuteGain = null;
+let activeMaxDurationTimer = null;
 let recordedAudioChunks = [];
 let capturedSampleRate = 16000;
 let liveSnapshotInFlight = false;
@@ -136,9 +137,10 @@ function mergeChunks(chunks) {
 }
 
 /**
- * Removes DC offset, trims leading/trailing silence, and gently normalizes
- * quiet microphone speech for Moonshine's raw-waveform frontend.
- * Returns null if the buffer contains only silence or is too short.
+ * Removes DC offset, trims leading/trailing silence using 50ms RMS energy windows,
+ * rejects pure ambient noise/hum, and gently normalizes quiet microphone speech
+ * for Moonshine's raw-waveform frontend.
+ * Returns null if the buffer contains only silence/hum or is too short.
  */
 export function preparePcmForMoonshine(pcm16k, minSamples = 16000 * 0.2) {
   if (!pcm16k || pcm16k.length < minSamples) return null;
@@ -162,25 +164,44 @@ export function preparePcmForMoonshine(pcm16k, minSamples = 16000 * 0.2) {
   // Pure silence / dead mic
   if (peak < 0.002) return null;
 
-  // 2. Trim leading silence and trailing background noise.
-  // Keep start threshold low with 200ms padding so soft initial consonants (b, p, k)
-  // are never clipped; use a slightly firmer end threshold to cut trailing room noise.
-  const startThreshold = Math.min(0.008, peak * 0.015);
-  const endThreshold = Math.min(0.016, peak * 0.04);
-  const padSamples = 3200; // 200ms at 16kHz
-  let start = 0;
-  while (start < centered.length && Math.abs(centered[start]) < startThreshold) {
-    start++;
-  }
-  let end = centered.length - 1;
-  while (end > start && Math.abs(centered[end]) < endThreshold) {
-    end--;
+  // 2. Windowed RMS energy trimming (50ms windows = 800 samples at 16kHz)
+  // Prevents brief clicks or reverb tails from preserving seconds of trailing noise.
+  const winSize = 800;
+  const numWindows = Math.max(1, Math.ceil(centered.length / winSize));
+  const winRms = new Float32Array(numWindows);
+  let maxRms = 0;
+  for (let w = 0; w < numWindows; w++) {
+    const startIdx = w * winSize;
+    const endIdx = Math.min(centered.length, startIdx + winSize);
+    let sq = 0;
+    for (let i = startIdx; i < endIdx; i++) {
+      sq += centered[i] * centered[i];
+    }
+    const rms = Math.sqrt(sq / (endIdx - startIdx));
+    winRms[w] = rms;
+    if (rms > maxRms) maxRms = rms;
   }
 
-  if (end <= start) return null;
+  // Reject flat low-level ambient hum (below minimum speech energy)
+  if (maxRms < 0.005) return null;
 
-  const trimStart = Math.max(0, start - padSamples);
-  const trimEnd = Math.min(centered.length, end + 1 + padSamples);
+  const startRmsThreshold = Math.max(0.004, maxRms * 0.08);
+  const endRmsThreshold = Math.max(0.006, maxRms * 0.14);
+
+  let firstWin = 0;
+  while (firstWin < numWindows && winRms[firstWin] < startRmsThreshold) {
+    firstWin++;
+  }
+  let lastWin = numWindows - 1;
+  while (lastWin > firstWin && winRms[lastWin] < endRmsThreshold) {
+    lastWin--;
+  }
+
+  if (firstWin >= numWindows || lastWin < firstWin) return null;
+
+  const padSamples = 2400; // 150ms padding at 16kHz preserves soft consonants
+  const trimStart = Math.max(0, firstWin * winSize - padSamples);
+  const trimEnd = Math.min(centered.length, (lastWin + 1) * winSize + padSamples);
   const trimmed = centered.subarray(trimStart, trimEnd);
 
   if (trimmed.length < minSamples) return null;
@@ -201,9 +222,13 @@ export function preparePcmForMoonshine(pcm16k, minSamples = 16000 * 0.2) {
 
 /**
  * Starts recording audio from the user's microphone with hardware noise suppression,
- * echo cancellation, and auto-gain.
+ * echo cancellation, auto-gain, and optional end-of-speech silence auto-stop.
  */
-export async function startAudioCapture() {
+export async function startAudioCapture({
+  onSpeechEnd = null,
+  silenceDurationMs = 1000,
+  maxDurationMs = 6000,
+} = {}) {
   // Create AudioContext synchronously during the user gesture before awaiting permissions/mic
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
   let ctx = null;
@@ -268,10 +293,62 @@ export async function startAudioCapture() {
     const processor = ctx.createScriptProcessor(4096, 1, 1);
     activeProcessor = processor;
 
+    let speechDetected = false;
+    let silenceStartMs = null;
+    let noiseFloorRms = 0.008;
+    let ended = false;
+
+    const triggerEnd = () => {
+      if (ended) return;
+      ended = true;
+      if (activeMaxDurationTimer) {
+        clearTimeout(activeMaxDurationTimer);
+        activeMaxDurationTimer = null;
+      }
+      if (typeof onSpeechEnd === "function") {
+        onSpeechEnd();
+      }
+    };
+
+    if (typeof onSpeechEnd === "function" && maxDurationMs > 0) {
+      activeMaxDurationTimer = setTimeout(triggerEnd, maxDurationMs);
+    }
+
     processor.onaudioprocess = (e) => {
       const inputData = e.inputBuffer.getChannelData(0);
       // Clone buffer
       recordedAudioChunks.push(new Float32Array(inputData));
+
+      if (typeof onSpeechEnd !== "function" || ended) return;
+
+      // Compute chunk RMS for Voice Activity Detection (VAD)
+      let sq = 0;
+      for (let i = 0; i < inputData.length; i++) {
+        sq += inputData[i] * inputData[i];
+      }
+      const rms = Math.sqrt(sq / inputData.length);
+
+      if (!speechDetected) {
+        // Slowly adapt ambient noise floor before speech starts
+        noiseFloorRms = noiseFloorRms * 0.85 + Math.min(rms, 0.03) * 0.15;
+        const speechThreshold = Math.max(0.015, noiseFloorRms * 2.2);
+        if (rms > speechThreshold) {
+          speechDetected = true;
+          silenceStartMs = null;
+        }
+      } else {
+        const silenceThreshold = Math.max(0.01, noiseFloorRms * 1.6);
+        if (rms < silenceThreshold) {
+          const now = Date.now();
+          if (silenceStartMs === null) {
+            silenceStartMs = now;
+          } else if (now - silenceStartMs >= silenceDurationMs) {
+            triggerEnd();
+          }
+        } else {
+          silenceStartMs = null;
+        }
+      }
     };
 
     source.connect(highPass);
@@ -285,6 +362,10 @@ export async function startAudioCapture() {
 
     return stream;
   } catch (err) {
+    if (activeMaxDurationTimer) {
+      clearTimeout(activeMaxDurationTimer);
+      activeMaxDurationTimer = null;
+    }
     if (ctx && ctx.state !== "closed") {
       try { await ctx.close(); } catch { /* ignore */ }
     }
@@ -318,11 +399,11 @@ export async function transcribeCurrentAudioSnapshot() {
   }
 }
 
-/**
- * Stops recording, merges captured PCM frames into a single Float32Array,
- * and transcribes using the offline Moonshine Web Worker.
- */
-export async function stopAudioCaptureAndTranscribe() {
+function cleanupCaptureTimersAndNodes() {
+  if (activeMaxDurationTimer) {
+    clearTimeout(activeMaxDurationTimer);
+    activeMaxDurationTimer = null;
+  }
   if (activeProcessor) {
     try {
       activeProcessor.disconnect();
@@ -333,13 +414,20 @@ export async function stopAudioCaptureAndTranscribe() {
     try { activeMuteGain.disconnect(); } catch { /* The output node may already be disconnected. */ }
     activeMuteGain = null;
   }
-
   if (activeMediaStream) {
     try {
       activeMediaStream.getTracks().forEach((track) => track.stop());
     } catch { /* Tracks can already be stopped by the browser. */ }
     activeMediaStream = null;
   }
+}
+
+/**
+ * Stops recording, merges captured PCM frames into a single Float32Array,
+ * and transcribes using the offline Moonshine Web Worker.
+ */
+export async function stopAudioCaptureAndTranscribe() {
+  cleanupCaptureTimersAndNodes();
 
   const sampleRate = capturedSampleRate || activeAudioContext?.sampleRate || 16000;
 
@@ -372,18 +460,7 @@ export async function stopAudioCaptureAndTranscribe() {
 }
 
 export function cancelAudioCapture() {
-  if (activeProcessor) {
-    try { activeProcessor.disconnect(); } catch { /* The processor may already be disconnected. */ }
-    activeProcessor = null;
-  }
-  if (activeMuteGain) {
-    try { activeMuteGain.disconnect(); } catch { /* The output node may already be disconnected. */ }
-    activeMuteGain = null;
-  }
-  if (activeMediaStream) {
-    try { activeMediaStream.getTracks().forEach((track) => track.stop()); } catch { /* Tracks can already be stopped. */ }
-    activeMediaStream = null;
-  }
+  cleanupCaptureTimersAndNodes();
   if (activeAudioContext) {
     try {
       if (activeAudioContext.state !== "closed") activeAudioContext.close();

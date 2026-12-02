@@ -49,3 +49,11 @@ test("preparePcmForMoonshine removes DC offset, trims silence, and boosts quiet 
   // Quiet 0.04 peak should be boosted (capped at 8x => 0.32)
   assert.ok(peak >= 0.25 && peak <= 0.6, `Expected normalized peak in [0.25, 0.6], got ${peak}`);
 });
+
+test("preparePcmForMoonshine rejects flat low-level ambient hum", () => {
+  const hum = new Float32Array(16000);
+  for (let i = 0; i < hum.length; i++) {
+    hum[i] = Math.sin((2 * Math.PI * 60 * i) / 16000) * 0.004;
+  }
+  assert.equal(preparePcmForMoonshine(hum), null);
+});
