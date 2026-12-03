@@ -81,13 +81,17 @@ export function shouldShowPredictive(entry) {
 // Smoothly interpolates a raw progress value (0-100) using rAF-based lerping
 // so progress bars glide between sparse worker events instead of snapping.
 // `speed` controls how fast the displayed value catches up: higher = faster.
-function useSmoothedProgress(target, speed = 0.07) {
+function useSmoothedProgress(target, speed = 0.07, paused = false) {
   const [display, setDisplay] = useState(target);
   const rafRef = useRef(null);
   const displayRef = useRef(target);
 
   useEffect(() => {
-    if (rafRef.current) cancelAnimationFrame(rafRef.current);
+    if (rafRef.current) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    if (paused) return undefined;
 
     function tick() {
       const diff = target - displayRef.current;
@@ -104,7 +108,7 @@ function useSmoothedProgress(target, speed = 0.07) {
 
     rafRef.current = requestAnimationFrame(tick);
     return () => { if (rafRef.current) cancelAnimationFrame(rafRef.current); };
-  }, [target, speed]);
+  }, [target, speed, paused]);
 
   return display;
 }
@@ -135,16 +139,36 @@ const [filteredEntries, setFilteredEntries] = useState([]);
   const modelsPopupDismissedRef = useRef(false);
   const bestVoiceHitsRef = useRef([]);
   const [showAiReadyBadge, setShowAiReadyBadge] = useState(false);
+  const [isOnline, setIsOnline] = useState(() =>
+    typeof navigator !== "undefined" ? navigator.onLine : true
+  );
   const [manualNote, setManualNote] = useState("");
   const [autoTags, setAutoTags] = useState([]);
   const prevLoadingRef = useRef(false);
 
+  useEffect(() => {
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+    };
+  }, []);
+
   const isVisionLoading = visionModelStatus.state === "loading";
   const isOcrLoading = ocrStatus.state === "loading";
   const isMoonshineLoading = moonshineStatus.state === "loading";
+  const hasAnyModelError =
+    !modelsPreviouslyCached &&
+    (visionModelStatus.state === "error" ||
+      ocrStatus.state === "error" ||
+      moonshineStatus.state === "error");
   // OCR may still be in its "queued" delay window — treat that as loading too
   // so the status badge and popup reflect the full download in progress.
   const isAnyModelLoading = !modelsPreviouslyCached && (isVisionLoading || isOcrLoading || isMoonshineLoading || ocrQueued);
+  const isDownloadPausedOffline = !modelsPreviouslyCached && !isOnline && isAnyModelLoading;
   // Treat as "ready" once all workers report ready, OR if models were previously
   // cached (they warm up silently from cache — no need to wait for workers).
   const allModelsReady =
@@ -153,15 +177,24 @@ const [filteredEntries, setFilteredEntries] = useState([]);
       ocrStatus.state === "ready" &&
       moonshineStatus.state === "ready");
 
+  // Automatically retry any failed remote model downloads when connectivity returns
+  useEffect(() => {
+    if (!isOnline || modelsPreviouslyCached) return;
+    if (visionModelStatus.state === "error") void prewarmVisionModel();
+    if (moonshineStatus.state === "error") void prewarmMoonshine();
+    if (ocrStatus.state === "error") void prewarmOCR();
+  }, [isOnline, modelsPreviouslyCached, visionModelStatus.state, moonshineStatus.state, ocrStatus.state]);
+
   // Smooth out the raw progress values with rAF lerping so the bars glide
   // between sparse worker events rather than snapping to each reported value.
-  // When models are already cached, keep raw targets at 100 so bars don't climb again.
+  // Freeze immediately when offline or errored so bars never keep climbing without internet.
   const rawVisionPct  = (modelsPreviouslyCached || visionModelStatus.state === "ready") ? 100 : Math.max(0, Math.min(100, visionModelStatus.progress ?? 0));
   const rawOcrPct     = (modelsPreviouslyCached || ocrStatus.state         === "ready") ? 100 : Math.max(0, Math.min(100, ocrStatus.progress         ?? 0));
   const rawVoicePct   = (modelsPreviouslyCached || moonshineStatus.state   === "ready") ? 100 : Math.max(0, Math.min(100, moonshineStatus.progress   ?? 0));
-  const smoothVisionPct = useSmoothedProgress(rawVisionPct, 0.01);
-  const smoothOcrPct    = useSmoothedProgress(modelsPreviouslyCached ? 100 : (ocrQueued ? 0 : rawOcrPct));
-  const smoothVoicePct  = useSmoothedProgress(rawVoicePct, 0.01);
+  const freezeRemoteBars = !modelsPreviouslyCached && !isOnline;
+  const smoothVisionPct = useSmoothedProgress(rawVisionPct, 0.01, freezeRemoteBars || visionModelStatus.state === "error");
+  const smoothOcrPct    = useSmoothedProgress(modelsPreviouslyCached ? 100 : (ocrQueued ? 0 : rawOcrPct), 0.07, ocrStatus.state === "error");
+  const smoothVoicePct  = useSmoothedProgress(rawVoicePct, 0.01, freezeRemoteBars || moonshineStatus.state === "error");
 
   useEffect(() => {
     if (!modelsPreviouslyCached && isAnyModelLoading && !modelsPopupDismissedRef.current) {
@@ -184,14 +217,18 @@ const [filteredEntries, setFilteredEntries] = useState([]);
     if (
       prevLoadingRef.current &&
       !isAnyModelLoading &&
-      (visionModelStatus.state === "ready" || ocrStatus.state === "ready" || moonshineStatus.state === "ready")
+      allModelsReady &&
+      !hasAnyModelError
     ) {
       setShowAiReadyBadge(true);
       const timer = setTimeout(() => setShowAiReadyBadge(false), 3500);
       return () => clearTimeout(timer);
     }
+    if (!allModelsReady || hasAnyModelError) {
+      setShowAiReadyBadge(false);
+    }
     prevLoadingRef.current = isAnyModelLoading;
-  }, [isAnyModelLoading, visionModelStatus.state, ocrStatus.state, moonshineStatus.state]);
+  }, [isAnyModelLoading, allModelsReady, hasAnyModelError]);
 
   // In-card editing state
   const [editingId, setEditingId] = useState(null);
@@ -1371,30 +1408,38 @@ onClick={() => setOnboardingSlide((prev) => prev + 1)}
         });
       }}
       className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-medium border transition ${
-        isAnyModelLoading
-          ? "bg-indigo-500/15 border-indigo-500/30 text-indigo-300"
-          : showAiReadyBadge
-            ? "bg-emerald-500/10 border-emerald-500/20 text-emerald-300"
-            : "bg-white/[0.04] hover:bg-white/[0.08] border-white/[0.08] text-slate-300"
+        isDownloadPausedOffline || hasAnyModelError
+          ? "bg-amber-500/10 border-amber-500/25 text-amber-300"
+          : isAnyModelLoading
+            ? "bg-indigo-500/15 border-indigo-500/30 text-indigo-300"
+            : showAiReadyBadge && allModelsReady
+              ? "bg-emerald-500/10 border-emerald-500/20 text-emerald-300"
+              : "bg-white/[0.04] hover:bg-white/[0.08] border-white/[0.08] text-slate-300"
       }`}
       title="View on-device AI model status"
       aria-label="AI Models status"
     >
       <span
         className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-          isAnyModelLoading
-            ? "bg-indigo-400 animate-ping"
-            : allModelsReady
-              ? "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]"
-              : "bg-amber-400"
+          isDownloadPausedOffline || hasAnyModelError
+            ? "bg-amber-400"
+            : isAnyModelLoading
+              ? "bg-indigo-400 animate-ping"
+              : allModelsReady
+                ? "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.8)]"
+                : "bg-amber-400"
         }`}
       />
       <span className="tracking-tight">
-        {isAnyModelLoading
-          ? `AI Models ${Math.round((smoothVisionPct + smoothOcrPct + smoothVoicePct) / 3)}%`
-          : showAiReadyBadge
-            ? "On-Device AI Active"
-            : "AI Models"}
+        {isDownloadPausedOffline
+          ? "Paused (Offline)"
+          : isAnyModelLoading
+            ? `AI Models ${Math.round((smoothVisionPct + smoothOcrPct + smoothVoicePct) / 3)}%`
+            : hasAnyModelError
+              ? "AI Offline"
+              : showAiReadyBadge && allModelsReady
+                ? "On-Device AI Active"
+                : "AI Models"}
       </span>
     </button>
 
@@ -1427,12 +1472,13 @@ onClick={() => setOnboardingSlide((prev) => prev + 1)}
           </div>
 
           {[
-            { key: "clip",  label: "CLIP Vision", status: visionModelStatus, smoothPct: smoothVisionPct, barClass: "bg-indigo-400", trackClass: "bg-indigo-950/80" },
-            { key: "ocr",   label: "OCR Text",    status: ocrStatus,         smoothPct: smoothOcrPct,    barClass: "bg-sky-400",    trackClass: "bg-sky-950/80",    isQueued: ocrQueued },
-            { key: "voice", label: "Voice STT",   status: moonshineStatus,   smoothPct: smoothVoicePct,  barClass: "bg-violet-400", trackClass: "bg-violet-950/80" },
-          ].map(({ key, label, status, smoothPct, barClass, trackClass, isQueued }) => {
+            { key: "clip",  label: "CLIP Vision", status: visionModelStatus, smoothPct: smoothVisionPct, barClass: "bg-indigo-400", trackClass: "bg-indigo-950/80", isRemote: true },
+            { key: "ocr",   label: "OCR Text",    status: ocrStatus,         smoothPct: smoothOcrPct,    barClass: "bg-sky-400",    trackClass: "bg-sky-950/80",    isQueued: ocrQueued, isRemote: false },
+            { key: "voice", label: "Voice STT",   status: moonshineStatus,   smoothPct: smoothVoicePct,  barClass: "bg-violet-400", trackClass: "bg-violet-950/80", isRemote: true },
+          ].map(({ key, label, status, smoothPct, barClass, trackClass, isQueued, isRemote }) => {
             const isReady = status.state === "ready" || modelsPreviouslyCached;
             const isError = status.state === "error";
+            const isPausedOffline = !isReady && !isError && !isQueued && isRemote && !isOnline;
             // Use the smoothed value for display so the number increments
             // gradually rather than jumping to each raw progress event.
             const displayPct = isReady ? 100 : smoothPct;
@@ -1444,19 +1490,19 @@ onClick={() => setOnboardingSlide((prev) => prev + 1)}
                     className={
                       isReady
                         ? "text-emerald-400 font-semibold"
-                        : isError
+                        : isError || isPausedOffline
                           ? "text-amber-400"
                           : isQueued
                             ? "text-slate-500"
                             : "text-slate-400"
                     }
                   >
-                    {isReady ? "Ready ✓" : isError ? "Offline" : isQueued ? "Queued…" : `${displayPct}%`}
+                    {isReady ? "Ready ✓" : isError ? "Offline" : isPausedOffline ? "Paused" : isQueued ? "Queued…" : `${displayPct}%`}
                   </span>
                 </div>
                 <div className={`w-full h-1 rounded-full ${trackClass} overflow-hidden`}>
                   <div
-                    className={`h-full transition-[width] duration-700 ease-out ${isReady ? "bg-emerald-400" : isError ? "bg-amber-400/60" : isQueued ? "bg-slate-600" : barClass}`}
+                    className={`h-full transition-[width] duration-700 ease-out ${isReady ? "bg-emerald-400" : isError || isPausedOffline ? "bg-amber-400/60" : isQueued ? "bg-slate-600" : barClass}`}
                     style={{ width: `${isReady ? 100 : isQueued ? 0 : Math.max(status.state === "loading" ? 4 : 0, displayPct)}%` }}
                   />
                 </div>
