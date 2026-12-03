@@ -295,8 +295,9 @@ export async function startAudioCapture({
 
     let speechDetected = false;
     let silenceStartMs = null;
-    let noiseFloorRms = 0.008;
+    let noiseFloorRms = 0.004;
     let ended = false;
+    const captureStartedAt = Date.now();
 
     const triggerEnd = () => {
       if (ended) return;
@@ -329,15 +330,17 @@ export async function startAudioCapture({
       const rms = Math.sqrt(sq / inputData.length);
 
       if (!speechDetected) {
-        // Slowly adapt ambient noise floor before speech starts
-        noiseFloorRms = noiseFloorRms * 0.85 + Math.min(rms, 0.03) * 0.15;
-        const speechThreshold = Math.max(0.015, noiseFloorRms * 2.2);
-        if (rms > speechThreshold) {
+        // Slowly adapt ambient noise floor before speech starts (capped at 0.015
+        // so room noise never pushes speechThreshold out of reach of soft speech).
+        noiseFloorRms = noiseFloorRms * 0.85 + Math.min(rms, 0.015) * 0.15;
+        const speechThreshold = Math.max(0.008, noiseFloorRms * 1.8);
+        // Ignore the first 200ms in case of a mic-tap click
+        if (Date.now() - captureStartedAt > 200 && rms > speechThreshold) {
           speechDetected = true;
           silenceStartMs = null;
         }
       } else {
-        const silenceThreshold = Math.max(0.01, noiseFloorRms * 1.6);
+        const silenceThreshold = Math.max(0.005, noiseFloorRms * 1.3);
         if (rms < silenceThreshold) {
           const now = Date.now();
           if (silenceStartMs === null) {

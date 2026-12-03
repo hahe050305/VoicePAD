@@ -1688,7 +1688,16 @@ onClick={() => setOnboardingSlide((prev) => prev + 1)}
     ) : null}
   </div>
 
-{isSearching ? (
+{isListening ? (
+  <div className="py-12 text-center">
+    <p className="text-rose-300 text-sm font-medium animate-pulse">
+      Listening… speak your search
+    </p>
+    <p className="text-slate-500 text-xs mt-1">
+      Stops automatically when you finish speaking, or tap the mic to finish.
+    </p>
+  </div>
+) : isTranscribing || isSearching ? (
   <div className="space-y-2.5 animate-pulse" aria-label="Loading search results">
     {[1, 2, 3].map((i) => (
       <div
@@ -1706,10 +1715,18 @@ onClick={() => setOnboardingSlide((prev) => prev + 1)}
 ) : filteredEntries.length === 0 && (query.trim() || searchMode === "voice") ? (
   <div className="py-12 text-center">
     <p className="text-slate-400 text-sm">
-      {searchMode === "voice" ? "No memories matched your voice search" : `No memories found for "${query}"`}
+      {searchMode === "voice"
+        ? voiceTranscript
+          ? `No memories matched "${voiceTranscript}"`
+          : "No speech detected"
+        : `No memories found for "${query}"`}
     </p>
     <p className="text-slate-500 text-xs mt-1">
-      {searchMode === "voice" ? "Try speaking a different phrase or keyword." : "Try a different phrase or add a label to your photo."}
+      {searchMode === "voice"
+        ? voiceTranscript
+          ? "Try speaking a different phrase or keyword."
+          : "Speak clearly near the microphone and try again."
+        : "Try a different phrase or add a label to your photo."}
     </p>
   </div>
 ) : (
