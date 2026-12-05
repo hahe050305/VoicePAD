@@ -1,4 +1,5 @@
 // src/services/tesseractService.js
+import { Capacitor } from "@capacitor/core";
 import { createWorker } from "tesseract.js";
 import { parsePlateString } from "./plateService.js";
 
@@ -7,7 +8,7 @@ let idleTimer = null;
 let activeProgress = null;
 let queue = Promise.resolve();
 let ocrWarmupPromise = null;
-const idleTimeout = 180000; // Keep worker warm for 3 minutes during user session
+const idleTimeout = 900000; // Keep worker warm for 15 minutes during user session
 
 let ocrStatus = { state: "idle", progress: null, error: null };
 const ocrStatusListeners = new Set();
@@ -86,6 +87,11 @@ export async function getTesseractWorker() {
 /** Pre-warm Tesseract worker without blocking or allocating excessive memory */
 export function prewarmOCR(delay = 0) {
   if (typeof window === "undefined") return Promise.resolve(null);
+  if (Capacitor.isNativePlatform()) {
+    // Native Android/iOS uses @capacitor-mlkit/text-recognition directly; skip Tesseract WASM warmup.
+    updateOcrStatus({ state: "ready", progress: 100, error: null });
+    return Promise.resolve(null);
+  }
   if (!ocrWarmupPromise) {
     ocrWarmupPromise = new Promise((resolve) => setTimeout(resolve, delay))
       .then(() => getTesseractWorker())

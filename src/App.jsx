@@ -426,10 +426,11 @@ const loadEntries = useCallback(async () => { await seedDemoData();
       void prewarmSpeech();
     }, 0);
 
+    const ocrDelayMs = Capacitor.isNativePlatform() || modelsPreviouslyCached ? 0 : 4000;
     const phase2Timer = setTimeout(() => {
       setOcrQueued(false);
       void prewarmOCR();
-    }, 4000);
+    }, ocrDelayMs);
 
     return () => {
       clearTimeout(phase1Timer);

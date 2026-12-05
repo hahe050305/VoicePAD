@@ -154,10 +154,83 @@ const VISUAL_CATEGORIES = [
 
 let candidatePromptEmbeddings = null;
 
+function getCategoriesSignature() {
+  const joined = VISUAL_CATEGORIES.map((c) => c.prompt).join("|");
+  let hash = 2166136261;
+  for (let i = 0; i < joined.length; i++) {
+    hash ^= joined.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `clip_cats_v1_${VISUAL_CATEGORIES.length}_${hash >>> 0}`;
+}
+
+function openEmbeddingCacheDb() {
+  if (typeof indexedDB === "undefined") return Promise.resolve(null);
+  return new Promise((resolve) => {
+    try {
+      const req = indexedDB.open("voicepad_clip_cache", 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains("embeddings")) {
+          db.createObjectStore("embeddings");
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function loadCachedCandidateEmbeddings(signature) {
+  const db = await openEmbeddingCacheDb();
+  if (!db) return null;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction("embeddings", "readonly");
+      const req = tx.objectStore("embeddings").get(signature);
+      req.onsuccess = () => {
+        const val = req.result;
+        if (Array.isArray(val) && val.length === VISUAL_CATEGORIES.length) {
+          resolve(val.map((arr) => (arr instanceof Float32Array ? arr : new Float32Array(arr))));
+        } else {
+          resolve(null);
+        }
+      };
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function saveCachedCandidateEmbeddings(signature, rows) {
+  const db = await openEmbeddingCacheDb();
+  if (!db) return;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction("embeddings", "readwrite");
+      tx.objectStore("embeddings").put(rows, signature);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
 async function getCandidateEmbeddings(tokenizer, textModel) {
   if (candidatePromptEmbeddings) return candidatePromptEmbeddings;
   if (!candidatePromptEmbeddingsPromise) {
     candidatePromptEmbeddingsPromise = (async () => {
+      const signature = getCategoriesSignature();
+      const cachedRows = await loadCachedCandidateEmbeddings(signature);
+      if (cachedRows) {
+        candidatePromptEmbeddings = cachedRows;
+        return cachedRows;
+      }
+
       const prompts = VISUAL_CATEGORIES.map((c) => c.prompt);
       const inputs = tokenizer(prompts, { padding: true, truncation: true });
       const { text_embeds } = await textModel(inputs);
@@ -180,6 +253,7 @@ async function getCandidateEmbeddings(tokenizer, textModel) {
         rows.push(row);
       }
       candidatePromptEmbeddings = rows;
+      void saveCachedCandidateEmbeddings(signature, rows);
       return rows;
     })().catch((error) => {
       candidatePromptEmbeddingsPromise = null;
