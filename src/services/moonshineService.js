@@ -186,7 +186,7 @@ export function preparePcmForMoonshine(pcm16k, minSamples = 16000 * 0.2) {
   if (maxRms < 0.005) return null;
 
   const startRmsThreshold = Math.max(0.004, maxRms * 0.08);
-  const endRmsThreshold = Math.max(0.006, maxRms * 0.14);
+  const endRmsThreshold = Math.max(0.004, maxRms * 0.08);
 
   let firstWin = 0;
   while (firstWin < numWindows && winRms[firstWin] < startRmsThreshold) {
@@ -199,7 +199,7 @@ export function preparePcmForMoonshine(pcm16k, minSamples = 16000 * 0.2) {
 
   if (firstWin >= numWindows || lastWin < firstWin) return null;
 
-  const padSamples = 2400; // 150ms padding at 16kHz preserves soft consonants
+  const padSamples = 4000; // 250ms padding at 16kHz preserves initial plosives and trailing consonants
   const trimStart = Math.max(0, firstWin * winSize - padSamples);
   const trimEnd = Math.min(centered.length, (lastWin + 1) * winSize + padSamples);
   const trimmed = centered.subarray(trimStart, trimEnd);
@@ -376,6 +376,28 @@ export async function startAudioCapture({
   }
 }
 
+const STT_SILENCE_HALLUCINATION =
+  /^(thank you|thanks for watching|thanks for listening|bye|goodbye|you|the end|subtitles by.*|transcribed by.*|\.+)$/i;
+
+/**
+ * Strips non-speech tokens, silence hallucinations, and trailing sentence punctuation
+ * so single words and short search phrases pass cleanly into fastSearch.
+ */
+export function sanitizeTranscript(rawText) {
+  if (!rawText || typeof rawText !== "string") return "";
+  const cleaned = rawText
+    .replace(/\[[^\]]*\]|\([^)]*\)|♪/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^[.,!?;:\s]+|[.,!?;:\s]+$/g, "")
+    .trim();
+
+  if (!cleaned || STT_SILENCE_HALLUCINATION.test(cleaned)) {
+    return "";
+  }
+  return cleaned;
+}
+
 /**
  * Non-destructive live transcription of the audio recorded so far.
  * Used while the mic is active so filtering works even when Web Speech API is unavailable.
@@ -394,7 +416,7 @@ export async function transcribeCurrentAudioSnapshot() {
   liveSnapshotInFlight = true;
   try {
     const result = await runTask("transcribe", prepared);
-    return result?.text || "";
+    return sanitizeTranscript(result?.text || "");
   } catch {
     return "";
   } finally {
@@ -459,7 +481,7 @@ export async function stopAudioCaptureAndTranscribe() {
   }
 
   const result = await runTask("transcribe", prepared);
-  return result?.text || "";
+  return sanitizeTranscript(result?.text || "");
 }
 
 export function cancelAudioCapture() {

@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { resampleTo16k, preparePcmForMoonshine } from "../src/services/moonshineService.js";
+import { resampleTo16k, preparePcmForMoonshine, sanitizeTranscript } from "../src/services/moonshineService.js";
 
 test("resampleTo16k preserves 16kHz buffer and downsamples 48kHz to 16kHz", () => {
   const input16k = new Float32Array([0.1, -0.2, 0.3]);
@@ -56,4 +56,12 @@ test("preparePcmForMoonshine rejects flat low-level ambient hum", () => {
     hum[i] = Math.sin((2 * Math.PI * 60 * i) / 16000) * 0.004;
   }
   assert.equal(preparePcmForMoonshine(hum), null);
+});
+
+test("sanitizeTranscript strips Whisper artifacts, silence hallucinations, and trailing punctuation", () => {
+  assert.equal(sanitizeTranscript("  Bike. "), "Bike");
+  assert.equal(sanitizeTranscript("Show me my selfie!"), "Show me my selfie");
+  assert.equal(sanitizeTranscript("[BLANK_AUDIO]"), "");
+  assert.equal(sanitizeTranscript("(music) Thank you."), "");
+  assert.equal(sanitizeTranscript(" [inaudible] car? "), "car");
 });

@@ -15,14 +15,12 @@ import {
 } from "./services/visionService.js";
 import { prewarmOCR, subscribeOcrStatus } from "./services/tesseractService.js";
 import {
-  prewarmMoonshine,
-  isMoonshineReady,
-  subscribeMoonshineStatus,
-  startAudioCapture,
-  transcribeCurrentAudioSnapshot,
-  stopAudioCaptureAndTranscribe,
-  cancelAudioCapture,
-} from "./services/moonshineService.js";
+  prewarmSpeech,
+  subscribeSpeechStatus,
+  startHybridSpeechCapture,
+  stopHybridSpeechCapture,
+  cancelHybridSpeechCapture,
+} from "./services/speechService.js";
 import { capturePhotoNativeOrWeb, pickPhotoNativeOrWeb } from "./services/cameraAdapter.js";
 import { createId } from "./id.js";
 
@@ -181,7 +179,7 @@ const [filteredEntries, setFilteredEntries] = useState([]);
   useEffect(() => {
     if (!isOnline || modelsPreviouslyCached) return;
     if (visionModelStatus.state === "error") void prewarmVisionModel();
-    if (moonshineStatus.state === "error") void prewarmMoonshine();
+    if (moonshineStatus.state === "error") void prewarmSpeech();
     if (ocrStatus.state === "error") void prewarmOCR();
   }, [isOnline, modelsPreviouslyCached, visionModelStatus.state, moonshineStatus.state, ocrStatus.state]);
 
@@ -410,7 +408,7 @@ const loadEntries = useCallback(async () => { await seedDemoData();
       .catch((err) => console.error("Failed to load memories:", err));
     const unsubscribeVisionStatus = subscribeVisionModelStatus(setVisionModelStatus);
     const unsubscribeOcrStatus = subscribeOcrStatus(setOcrStatus);
-    const unsubscribeMoonshine = subscribeMoonshineStatus(setMoonshineStatus);
+    const unsubscribeMoonshine = subscribeSpeechStatus(setMoonshineStatus);
 
     // Progressive model loading — avoids saturating the mobile network/memory
     // bus that causes jitter when all three models download simultaneously.
@@ -425,7 +423,7 @@ const loadEntries = useCallback(async () => { await seedDemoData();
     // free for scrolling, taps, and other UI interactions during download.
     const phase1Timer = setTimeout(() => {
       void prewarmVisionModel();
-      void prewarmMoonshine();
+      void prewarmSpeech();
     }, 0);
 
     const phase2Timer = setTimeout(() => {
@@ -526,49 +524,49 @@ return rms > 0.012;
   useEffect(() => {
     return () => {
       listeningRef.current = false;
-      cancelAudioCapture();
+      cancelHybridSpeechCapture();
       stopAudioPipeline();
     };
   }, [stopAudioPipeline]);
 
-  const finishVoiceCapture = useCallback(async () => {
-    if (!listeningRef.current) return;
+  const runVoiceSearch = useCallback(async (matches) => {
     listeningRef.current = false;
     setIsListening(false);
     setIsTranscribing(true);
 
     try {
-      // Transcribe noise-robust 16kHz PCM audio with Moonshine
-      const moonshineText = await stopAudioCaptureAndTranscribe();
-      const clean = (moonshineText || "").trim();
+      const candidates = Array.isArray(matches)
+        ? matches.map((m) => (m || "").trim()).filter(Boolean)
+        : [];
 
-      if (clean) {
-        setVoiceTranscript(clean);
+      if (candidates.length > 0) {
         setSearchMode("voice");
         setIsSearching(true);
         try {
-          // Disallow dumping all DB entries if query has no tokens (allowAllOnEmpty: false)
-          // Allow 600ms for CLIP text embedding so visual matches participate on mobile WASM.
-          const bestHit = await fastSearch(clean, { allowAllOnEmpty: false, vectorTimeout: 600 });
-          if (bestHit && (!Array.isArray(bestHit) || bestHit.length > 0)) {
-            const hits = Array.isArray(bestHit) ? bestHit : [bestHit];
-            bestVoiceHitsRef.current = hits;
-            setFilteredEntries(hits);
-          } else {
-            bestVoiceHitsRef.current = [];
-            setFilteredEntries([]);
+          let matchedHits = [];
+          let matchedQuery = candidates[0];
+          for (const candidate of candidates) {
+            const bestHit = await fastSearch(candidate, { allowAllOnEmpty: false, vectorTimeout: 600 });
+            const hits = Array.isArray(bestHit) ? bestHit : bestHit ? [bestHit] : [];
+            if (hits.length > 0) {
+              matchedHits = hits;
+              matchedQuery = candidate;
+              break;
+            }
           }
+          setVoiceTranscript(matchedQuery);
+          bestVoiceHitsRef.current = matchedHits;
+          setFilteredEntries(matchedHits);
         } finally {
           setIsSearching(false);
         }
       } else {
-        // Never present every record as a voice match when nothing was recognized
         bestVoiceHitsRef.current = [];
         setVoiceTranscript("");
         setFilteredEntries([]);
       }
     } catch (err) {
-      console.warn("[Moonshine] STT pass error:", err);
+      console.warn("[Speech] STT search error:", err);
       bestVoiceHitsRef.current = [];
       setFilteredEntries([]);
     } finally {
@@ -578,7 +576,10 @@ return rms > 0.012;
 
   const toggleListening = async () => {
     if (listeningRef.current) {
-      await finishVoiceCapture();
+      const manualMatches = await stopHybridSpeechCapture();
+      if (Array.isArray(manualMatches)) {
+        await runVoiceSearch(manualMatches);
+      }
     } else {
       listeningRef.current = true;
       bestVoiceHitsRef.current = [];
@@ -589,24 +590,27 @@ return rms > 0.012;
       setFilteredEntries([]);
       setSearchMode("voice");
       try {
-        // Start hardware-level noise reduction and 16kHz audio buffer capture
-        // with automatic end-of-speech silence detection (1s) + 6s safety ceiling.
-        void prewarmMoonshine();
-        await startAudioCapture({
-          silenceDurationMs: 1000,
-          maxDurationMs: 6000,
-          onSpeechEnd: () => {
-            void finishVoiceCapture();
+        await startHybridSpeechCapture({
+          language: "en-US",
+          maxResults: 3,
+          onResult: (matches) => {
+            void runVoiceSearch(matches);
+          },
+          onError: (err) => {
+            console.warn("[Speech] Recognition error:", err);
+            listeningRef.current = false;
+            setIsListening(false);
+            setIsTranscribing(false);
           },
         });
         if (!listeningRef.current) {
-          cancelAudioCapture();
+          cancelHybridSpeechCapture();
         }
       } catch (err) {
-        console.error("[Moonshine] Failed to activate microphone:", err);
+        console.error("[Speech] Failed to activate microphone:", err);
         listeningRef.current = false;
         setIsListening(false);
-        cancelAudioCapture();
+        cancelHybridSpeechCapture();
       }
     }
   };
@@ -618,7 +622,7 @@ return rms > 0.012;
     setVoiceTranscript("");
     setSearchMode("all");
     setFilteredEntries(allEntries.slice(0, 20));
-    cancelAudioCapture();
+    cancelHybridSpeechCapture();
   };
 
 // ── Live feed filtering for manual text search (Instant zero-wait + non-blocking refinement)
