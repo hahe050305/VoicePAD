@@ -80,20 +80,47 @@ async function getClipModels() {
         }
       };
 
-      const [tokenizer, processor, textModel, visionModel] = await Promise.all([
-        AutoTokenizer.from_pretrained(modelId),
-        AutoProcessor.from_pretrained(modelId),
-        CLIPTextModelWithProjection.from_pretrained(modelId, {
-          device: "wasm",
-          dtype: "q8",
-          progress_callback: makeProgressCallback((p) => { textPct = Math.max(textPct, p); }),
-        }),
-        CLIPVisionModelWithProjection.from_pretrained(modelId, {
-          device: "wasm",
-          dtype: "q8",
-          progress_callback: makeProgressCallback((p) => { visionPct = Math.max(visionPct, p); }),
-        }),
-      ]);
+      const loadForDevice = async (device) => {
+        textPct = 0;
+        visionPct = 0;
+        lastPublishedPct = -1;
+        return Promise.all([
+          AutoTokenizer.from_pretrained(modelId),
+          AutoProcessor.from_pretrained(modelId),
+          CLIPTextModelWithProjection.from_pretrained(modelId, {
+            device,
+            dtype: "q8",
+            progress_callback: makeProgressCallback((p) => { textPct = Math.max(textPct, p); }),
+          }),
+          CLIPVisionModelWithProjection.from_pretrained(modelId, {
+            device,
+            dtype: "q8",
+            progress_callback: makeProgressCallback((p) => { visionPct = Math.max(visionPct, p); }),
+          }),
+        ]);
+      };
+
+      let hasWebGpu = false;
+      try {
+        if (typeof navigator !== "undefined" && navigator.gpu?.requestAdapter) {
+          const adapter = await navigator.gpu.requestAdapter();
+          hasWebGpu = Boolean(adapter);
+        }
+      } catch {
+        hasWebGpu = false;
+      }
+
+      let tokenizer, processor, textModel, visionModel;
+      if (hasWebGpu) {
+        try {
+          [tokenizer, processor, textModel, visionModel] = await loadForDevice("webgpu");
+        } catch (webGpuErr) {
+          console.warn("[VisionWorker] WebGPU CLIP init failed, falling back to WASM:", webGpuErr);
+          [tokenizer, processor, textModel, visionModel] = await loadForDevice("wasm");
+        }
+      } else {
+        [tokenizer, processor, textModel, visionModel] = await loadForDevice("wasm");
+      }
 
       await getCandidateEmbeddings(tokenizer, textModel);
       publishModelStatus({ state: "ready", progress: 100 });
