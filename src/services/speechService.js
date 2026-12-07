@@ -51,13 +51,20 @@ export function prewarmSpeech() {
   if (prewarmPromise) return prewarmPromise;
 
   prewarmPromise = (async () => {
-    if (await isNativeSpeechAvailable()) {
+    const hasNative = await isNativeSpeechAvailable();
+    const hasWeb = Boolean(getWebSpeechConstructor());
+
+    if (hasNative || hasWeb) {
       updateStatus({ state: "ready", progress: 100, error: null });
-      return { engine: "native" };
-    }
-    if (getWebSpeechConstructor()) {
-      updateStatus({ state: "ready", progress: 100, error: null });
-      return { engine: "web" };
+      // Silently pre-cache the offline Whisper fallback in the background while online
+      // (without changing speechStatus) so offline voice search is guaranteed even if
+      // the device lacks an OS offline speech pack.
+      if (typeof navigator === "undefined" || navigator.onLine !== false) {
+        setTimeout(() => {
+          void prewarmMoonshine();
+        }, 5000);
+      }
+      return { engine: hasNative ? "native" : "web" };
     }
 
     // Neither native nor Web Speech API is available — warm up on-device Whisper fallback.
@@ -100,8 +107,8 @@ function isNoMatchNativeError(err) {
   return (
     msg.includes("no match") ||
     msg.includes("no speech") ||
+    msg.includes("speech timeout") ||
     msg.includes("didn't catch") ||
-    msg.includes("timeout") ||
     msg.includes("code 7") ||
     msg.includes("code 6")
   );
@@ -156,6 +163,15 @@ export async function startHybridSpeechCapture({
     }
   };
 
+  const isOffline = typeof navigator !== "undefined" && navigator.onLine === false;
+
+  // 0. When offline, start on-device Whisper upfront from t=0 so we never lose
+  // the user's speech waiting for a cloud-dependent recognizer to fail.
+  if (isOffline) {
+    await startWhisperFallback(session, complete, fail);
+    return;
+  }
+
   // 1. Native Mobile (Capacitor Android/iOS)
   if (Capacitor.isNativePlatform()) {
     try {
@@ -184,12 +200,12 @@ export async function startHybridSpeechCapture({
             complete(res?.matches || []);
           })
           .catch((err) => {
-            if (isNoMatchNativeError(err)) {
-              complete([]);
-            } else if (isNativeOfflineOrUnavailableError(err)) {
+            if (isNativeOfflineOrUnavailableError(err)) {
               console.warn("[Speech] Native STT offline/unavailable, falling back to on-device Whisper:", err);
               activeEngine = null;
               void startWhisperFallback(session, complete, fail);
+            } else if (isNoMatchNativeError(err)) {
+              complete([]);
             } else {
               fail(err);
             }
