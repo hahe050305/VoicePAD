@@ -14,6 +14,7 @@ test("deriveTags detects sports and temporal reminder tags for cricket match tmr
   assert.ok(tags.includes("#event"), "Should detect #event");
 });
 
+
 test("deriveTags detects signature tags for sign and signature", () => {
   const tags1 = deriveTags("sign");
   assert.ok(tags1.includes("#signature"), "Should detect #signature for sign");
@@ -22,11 +23,13 @@ test("deriveTags detects signature tags for sign and signature", () => {
   assert.ok(tags2.includes("#signature"), "Should detect #signature for signature on paper");
 });
 
+
 test("normalizeQuery includes synonyms and tag mappings for sign", () => {
   const queryTokens = normalizeQuery("sign");
   assert.ok(queryTokens.includes("sign"), "Should include sign token");
   assert.ok(queryTokens.includes("#signature"), "Should include #signature tag");
 });
+
 
 test("filterBestOrSimilarMatches returns ONLY the best match when score gap is large", () => {
   const candidates = [
@@ -40,6 +43,7 @@ test("filterBestOrSimilarMatches returns ONLY the best match when score gap is l
   assert.equal(filtered[0].id, "1");
   assert.equal(filtered[0]._score, 120);
 });
+
 
 test("filterBestOrSimilarMatches returns all similar confidence matches ordered high-to-low", () => {
   const candidates = [
@@ -58,6 +62,7 @@ test("filterBestOrSimilarMatches returns all similar confidence matches ordered 
   assert.ok(filtered[1]._score >= filtered[2]._score);
 });
 
+
 test("deriveTags detects event badge and conference tags for participant passes", () => {
   const tags = deriveTags("HackerRank Orchestrate OCTOBER EDITION HARISH JHR I AM ATTENDING PARTICIPANT");
   assert.ok(tags.includes("#event"), "Should include #event");
@@ -65,6 +70,7 @@ test("deriveTags detects event badge and conference tags for participant passes"
   assert.ok(tags.includes("#badge"), "Should include #badge");
   assert.equal(tags.includes("#vehicle"), false, "Should NOT detect #vehicle");
 });
+
 
 test("deriveTags detects tech company branding and does not hallucinate receipts", () => {
   const tags = deriveTags("dci Dot Com Infoway");
@@ -75,11 +81,13 @@ test("deriveTags detects tech company branding and does not hallucinate receipts
   assert.equal(tags.includes("#vehicle"), false, "Should NOT detect #vehicle");
 });
 
+
 test("deriveTags detects keys and bag tags for manual label and voice notes", () => {
   const tags = deriveTags("keys inside my travel bag zip");
   assert.ok(tags.includes("#keys"), "Should detect #keys");
   assert.ok(tags.includes("#bag"), "Should detect #bag");
 });
+
 
 test("doubleMetaphone encodes words to matching phonetic signatures", () => {
   const [bikePri] = doubleMetaphone("bike");
@@ -95,6 +103,7 @@ test("doubleMetaphone encodes words to matching phonetic signatures", () => {
   assert.equal(receiptPri, reseatPri, "receipt and reseat should have matching phonetic key");
 });
 
+
 test("phoneticSimilarity matches acoustic near-neighbors with high confidence", () => {
   assert.equal(phoneticSimilarity("bike", "pike"), 1.0);
   assert.equal(phoneticSimilarity("phone", "fone"), 1.0);
@@ -102,6 +111,7 @@ test("phoneticSimilarity matches acoustic near-neighbors with high confidence", 
   assert.ok(phoneticSimilarity("sign", "sine") >= 0.85);
   assert.equal(phoneticSimilarity("cat", "helicopter"), 0);
 });
+
 
 test("applyAcousticBridges converts '5 number plate' to 'bike number plate' and expands vehicle tags", () => {
   const result = applyAcousticBridges("5 number plate");
@@ -113,6 +123,7 @@ test("applyAcousticBridges converts '5 number plate' to 'bike number plate' and 
   assert.ok(result.expandedTerms.includes("#licenseplate"), "Should expand to #licenseplate");
 });
 
+
 test("applyAcousticBridges bridges everyday noise confusions", () => {
   const cheeseResult = applyAcousticBridges("cheese in bag");
   assert.ok(cheeseResult.expandedTerms.includes("keys"), "cheese should expand to keys");
@@ -120,6 +131,7 @@ test("applyAcousticBridges bridges everyday noise confusions", () => {
   const reseatResult = applyAcousticBridges("reseat");
   assert.ok(reseatResult.expandedTerms.includes("receipt"), "reseat should expand to receipt");
 });
+
 
 test("resolveVoiceIntent interprets mangled speech into high-confidence intent against corpus", () => {
   const mockEntries = [
@@ -134,11 +146,13 @@ test("resolveVoiceIntent interprets mangled speech into high-confidence intent a
   ];
 
   const intent = resolveVoiceIntent("5 number plate", { entries: mockEntries });
+
   assert.equal(intent.interpreted, "bike number plate");
   assert.ok(intent.tokens.includes("bike"));
   assert.ok(intent.tokens.includes("plate"));
   assert.ok(intent.tokens.includes("#vehicle"));
 });
+
 
 test("lexicalSearch respects allowAllOnEmpty option to prevent dumping db on voice search", async () => {
   const { lexicalSearch } = await import("../src/search.js");
@@ -148,11 +162,14 @@ test("lexicalSearch respects allowAllOnEmpty option to prevent dumping db on voi
 
   // Voice search explicit behavior:
   const voiceHits = lexicalSearch("", { allowAllOnEmpty: false });
+
   assert.deepEqual(voiceHits, [], "Should return empty array when allowAllOnEmpty is false");
 
   const whitespaceVoiceHits = lexicalSearch("   ", { allowAllOnEmpty: false });
+
   assert.deepEqual(whitespaceVoiceHits, [], "Should return empty array for whitespace when allowAllOnEmpty is false");
 });
+
 
 test("normalizeQuery recovers slight STT misspellings via soft corpus fuzzy fallback", () => {
   const mockEntries = [
@@ -166,6 +183,23 @@ test("normalizeQuery recovers slight STT misspellings via soft corpus fuzzy fall
     },
   ];
   const tokens = normalizeQuery("phrmacy", { entries: mockEntries });
+
   assert.ok(tokens.includes("pharmacy"), "Should recover 'pharmacy' from 'phrmacy' via corpus fuzzy fallback");
 });
+
+test("normalizeQuery preserves plural CLIP tag forms and maps selfie to person", () => {
+  const selfieTokens = normalizeQuery("selfie");
+  assert.ok(selfieTokens.includes("selfie"));
+  assert.ok(selfieTokens.includes("#photo"));
+
+  const glassesTokens = normalizeQuery("glasses");
+  assert.ok(glassesTokens.includes("glasses"), `Expected 'glasses' preserved, got ${glassesTokens}`);
+
+  const clothesTokens = normalizeQuery("clothes");
+  assert.ok(clothesTokens.includes("clothes"), `Expected 'clothes' preserved, got ${clothesTokens}`);
+
+  const plantTokens = normalizeQuery("plant");
+  assert.ok(plantTokens.includes("plant"));
+});
+
 

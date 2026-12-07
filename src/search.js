@@ -64,7 +64,6 @@ const TERM_SYNONYMS = {
   backpack: ["backpack", "bag", "handbag"],
   wallet: ["wallet", "purse", "moneyclip"],
   purse: ["purse", "wallet", "bag"],
-  plant: ["plant", "potted plant"],
   book: ["book"],
   bottle: ["bottle"],
   laptop: ["laptop"],
@@ -73,13 +72,29 @@ const TERM_SYNONYMS = {
   cat: ["cat", "kitten"],
   kitten: ["kitten", "cat"],
   photo: ["photo", "picture", "pic", "image", "selfie", "portrait", "snap", "face"],
-  selfie: ["selfie", "photo", "picture", "portrait"],
+  selfie: ["selfie", "person", "portrait", "face", "photo", "picture"],
+  portrait: ["portrait", "person", "selfie", "face", "photo"],
+  person: ["person", "selfie", "portrait", "face"],
+  plant: ["plant", "plants", "potted plant", "nature"],
+  shoe: ["shoe", "shoes", "sneakers"],
+  glasses: ["glasses", "sunglasses", "eyeglasses"],
+  sunglasses: ["sunglasses", "glasses", "eyeglasses"],
+  headphone: ["headphone", "headphones", "earphones", "audio"],
+  earphone: ["earphone", "earphones", "headphones", "audio"],
+  note: ["note", "notes", "handwriting", "book"],
+  clothing: ["clothing", "clothes", "shirt", "jacket", "apparel"],
+  clothes: ["clothes", "clothing", "shirt", "jacket", "apparel"],
+  shirt: ["shirt", "clothing", "clothes"],
+  jacket: ["jacket", "clothing", "clothes"],
+  pill: ["pill", "pills", "medicine", "tablet"],
+  tablet: ["tablet", "tablets", "medicine", "pills"],
+  medicine: ["medicine", "pills", "tablet", "health"],
   diwali: ["diwali", "deepavali", "festival", "festive"],
   festival: ["festival", "diwali", "celebration"],
 };
 
 function normalizeWord(word) {
-  if (["news", "series", "species"].includes(word)) return word;
+  if (["news", "series", "species", "glasses", "sunglasses", "clothes"].includes(word)) return word;
   const irregularPlurals = {
     photos: "photo",
     pictures: "picture",
