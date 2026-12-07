@@ -10,28 +10,28 @@ importers:
     dependencies:
       '@capacitor-community/speech-recognition':
         specifier: ^8.0.0
-        version: 8.0.0(@capacitor/core@8.5.3)
+        version: 8.0.0(@capacitor/core@8.6.3)
       '@capacitor-mlkit/text-recognition':
         specifier: ^8.2.1
-        version: 8.2.1(@capacitor/core@8.5.3)
+        version: 8.2.1(@capacitor/core@8.6.3)
       '@capacitor/android':
         specifier: ^8.6.0
-        version: 8.6.3(@capacitor/core@8.5.3)
+        version: 8.6.3(@capacitor/core@8.6.3)
       '@capacitor/camera':
         specifier: ^8.2.6
-        version: 8.2.6(@capacitor/core@8.5.3)
+        version: 8.2.6(@capacitor/core@8.6.3)
       '@capacitor/core':
-        specifier: ^8.5.3
-        version: 8.5.3
+        specifier: ^8.6.3
+        version: 8.6.3
       '@capacitor/device':
         specifier: ^8.0.3
-        version: 8.0.3(@capacitor/core@8.5.3)
+        version: 8.0.3(@capacitor/core@8.6.3)
       '@capacitor/filesystem':
         specifier: ^8.1.5
-        version: 8.1.5(@capacitor/core@8.5.3)
+        version: 8.1.5(@capacitor/core@8.6.3)
       '@capacitor/ios':
         specifier: ^8.6.0
-        version: 8.6.3(@capacitor/core@8.5.3)
+        version: 8.6.3(@capacitor/core@8.6.3)
       '@huggingface/transformers':
         specifier: ^4.3.1
         version: 4.3.1(@types/node@26.6.5)
@@ -46,7 +46,7 @@ importers:
         version: 10.6.1(postcss@8.5.31)
       capacitor-voice-recorder:
         specifier: ^7.0.6
-        version: 7.0.6(@capacitor/core@8.5.3)(@capacitor/filesystem@8.1.5(@capacitor/core@8.5.3))
+        version: 7.0.6(@capacitor/core@8.6.3)(@capacitor/filesystem@8.1.5(@capacitor/core@8.6.3))
       dexie:
         specifier: ^4.4.6
         version: 4.4.7
@@ -215,8 +215,8 @@ packages:
     engines: {node: '>=22.0.0'}
     hasBin: true
 
-  '@capacitor/core@8.5.3':
-    resolution: {integrity: sha512-oBE1oGuYE4ZzYYrulC75OuHdSsD6zLUy7d5o1tFwDLG4govGoubY15cxpiI5l0+q87Lm5p0bhbehMdzJg4aFag==}
+  '@capacitor/core@8.6.3':
+    resolution: {integrity: sha512-WJ/DM2OTriEED5sI4jUyJU0NL3QJ/YenS2+SepW/nghMA5ixFJhm8NqGWdqDYYg+eRtJkjD8PcXtIxy4zTP0PA==}
 
   '@capacitor/device@8.0.3':
     resolution: {integrity: sha512-rliPCCZwxtjU6200jJNDAsQhioyozV3fGgiP+NgRqtDOI7i+Jdz+DYNwEup+3MGZZ4NEmkuFaBeWLM3T01vJRg==}
@@ -2309,17 +2309,17 @@ snapshots:
       hashery: 1.5.1
       keyv: 5.6.0
 
-  '@capacitor-community/speech-recognition@8.0.0(@capacitor/core@8.5.3)':
+  '@capacitor-community/speech-recognition@8.0.0(@capacitor/core@8.6.3)':
     dependencies:
-      '@capacitor/core': 8.5.3
+      '@capacitor/core': 8.6.3
 
-  '@capacitor-mlkit/text-recognition@8.2.1(@capacitor/core@8.5.3)':
+  '@capacitor-mlkit/text-recognition@8.2.1(@capacitor/core@8.6.3)':
     dependencies:
-      '@capacitor/core': 8.5.3
+      '@capacitor/core': 8.6.3
 
-  '@capacitor/android@8.6.3(@capacitor/core@8.5.3)':
+  '@capacitor/android@8.6.3(@capacitor/core@8.6.3)':
     dependencies:
-      '@capacitor/core': 8.5.3
+      '@capacitor/core': 8.6.3
 
   '@capacitor/assets@4.0.0(@types/node@26.6.5)':
     dependencies:
@@ -2340,9 +2340,9 @@ snapshots:
       - encoding
       - supports-color
 
-  '@capacitor/camera@8.2.6(@capacitor/core@8.5.3)':
+  '@capacitor/camera@8.2.6(@capacitor/core@8.6.3)':
     dependencies:
-      '@capacitor/core': 8.5.3
+      '@capacitor/core': 8.6.3
 
   '@capacitor/cli@8.6.3':
     dependencies:
@@ -2367,22 +2367,22 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  '@capacitor/core@8.5.3':
+  '@capacitor/core@8.6.3':
     dependencies:
       tslib: 2.8.1
 
-  '@capacitor/device@8.0.3(@capacitor/core@8.5.3)':
+  '@capacitor/device@8.0.3(@capacitor/core@8.6.3)':
     dependencies:
-      '@capacitor/core': 8.5.3
+      '@capacitor/core': 8.6.3
 
-  '@capacitor/filesystem@8.1.5(@capacitor/core@8.5.3)':
+  '@capacitor/filesystem@8.1.5(@capacitor/core@8.6.3)':
     dependencies:
-      '@capacitor/core': 8.5.3
+      '@capacitor/core': 8.6.3
       '@capacitor/synapse': 1.0.4
 
-  '@capacitor/ios@8.6.3(@capacitor/core@8.5.3)':
+  '@capacitor/ios@8.6.3(@capacitor/core@8.6.3)':
     dependencies:
-      '@capacitor/core': 8.5.3
+      '@capacitor/core': 8.6.3
 
   '@capacitor/synapse@1.0.4': {}
 
@@ -3139,15 +3139,15 @@ snapshots:
 
   caniuse-lite@1.0.30001819: {}
 
-  capacitor-blob-writer@1.1.21(@capacitor/core@8.5.3)(@capacitor/filesystem@8.1.5(@capacitor/core@8.5.3)):
+  capacitor-blob-writer@1.1.21(@capacitor/core@8.6.3)(@capacitor/filesystem@8.1.5(@capacitor/core@8.6.3)):
     dependencies:
-      '@capacitor/core': 8.5.3
-      '@capacitor/filesystem': 8.1.5(@capacitor/core@8.5.3)
+      '@capacitor/core': 8.6.3
+      '@capacitor/filesystem': 8.1.5(@capacitor/core@8.6.3)
 
-  capacitor-voice-recorder@7.0.6(@capacitor/core@8.5.3)(@capacitor/filesystem@8.1.5(@capacitor/core@8.5.3)):
+  capacitor-voice-recorder@7.0.6(@capacitor/core@8.6.3)(@capacitor/filesystem@8.1.5(@capacitor/core@8.6.3)):
     dependencies:
-      '@capacitor/core': 8.5.3
-      capacitor-blob-writer: 1.1.21(@capacitor/core@8.5.3)(@capacitor/filesystem@8.1.5(@capacitor/core@8.5.3))
+      '@capacitor/core': 8.6.3
+      capacitor-blob-writer: 1.1.21(@capacitor/core@8.6.3)(@capacitor/filesystem@8.1.5(@capacitor/core@8.6.3))
       get-blob-duration: 1.2.0
     transitivePeerDependencies:
       - '@capacitor/filesystem'

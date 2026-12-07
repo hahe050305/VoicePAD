@@ -107,16 +107,29 @@ function isNoMatchNativeError(err) {
   );
 }
 
+function isNativeOfflineOrUnavailableError(err) {
+  const msg = String(err?.message || err || "").toLowerCase();
+  return (
+    msg.includes("network") ||
+    msg.includes("server") ||
+    msg.includes("not available") ||
+    msg.includes("unavailable") ||
+    msg.includes("language") ||
+    msg.includes("client side error")
+  );
+}
+
 /**
  * Starts hybrid voice capture and automatically invokes `onResult(matches)`
  * as soon as the speaker finishes talking.
  */
 export async function startHybridSpeechCapture({
-  language = "en-US",
+  language,
   maxResults = 3,
   onResult,
   onError,
 } = {}) {
+  const resolvedLanguage = language || (typeof navigator !== "undefined" && navigator.language) || "en-US";
   cancelHybridSpeechCapture();
 
   const session = { cancelled: false, completed: false };
@@ -162,7 +175,7 @@ export async function startHybridSpeechCapture({
         // partialResults: false lets the OS endpointer stop automatically when speech ends
         // and resolve with top-N ranked hypotheses.
         SpeechRecognition.start({
-          language,
+          language: resolvedLanguage,
           maxResults,
           partialResults: false,
           popup: false,
@@ -173,6 +186,10 @@ export async function startHybridSpeechCapture({
           .catch((err) => {
             if (isNoMatchNativeError(err)) {
               complete([]);
+            } else if (isNativeOfflineOrUnavailableError(err)) {
+              console.warn("[Speech] Native STT offline/unavailable, falling back to on-device Whisper:", err);
+              activeEngine = null;
+              void startWhisperFallback(session, complete, fail);
             } else {
               fail(err);
             }
@@ -193,7 +210,7 @@ export async function startHybridSpeechCapture({
   if (WebSpeech) {
     try {
       const recognition = new WebSpeech();
-      recognition.lang = language;
+      recognition.lang = resolvedLanguage;
       recognition.interimResults = false;
       recognition.continuous = false;
       recognition.maxAlternatives = maxResults;

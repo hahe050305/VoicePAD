@@ -243,17 +243,14 @@ async function recognizeWithNativeMLKit(file) {
 }
 
 async function recognizeWithNativeEnhancements(file) {
-  // Direct single native ML Kit pass - high speed, zero IPC bloat
+  // Direct single native ML Kit pass - high speed, zero OpenCV/WASM bloat on non-text photos.
+  // Only fall back to OpenCV preprocessing if ML Kit itself threw an error.
   try {
-    const directResult = await recognizeWithNativeMLKit(file);
-    if (directResult?.text && directResult.text.trim().length > 0) {
-      return directResult;
-    }
+    return await recognizeWithNativeMLKit(file);
   } catch (err) {
     console.warn("[OCR] Direct Native ML Kit pass failed, trying enhanced variant:", err);
   }
 
-  // Fallback to single enhanced scan if direct pass yielded nothing
   try {
     const processed = await createOcrVariants(file);
     const candidate = processed.baseline || processed.variants?.[0];
@@ -363,9 +360,10 @@ async function _performOCR(file, onProgress) {
   // 1. Check if primary pass recognized a vehicle plate directly
   let plate = extractVehiclePlate(recognizedText);
 
-  // 2. If no plate found from primary full-frame pass, run targeted plate pass ONLY
-  // if plate-like character patterns are present (avoiding massive multi-pass Tesseract slowdowns on normal photos)
-  if (!plate && hasPlateLikeText(recognizedText)) {
+  // 2. On Web (where Tesseract is the primary engine), run a targeted plate pass if
+  // plate-like character patterns are present. Skip on native mobile so ML Kit isn't
+  // followed by a heavy Tesseract WASM load.
+  if (!Capacitor.isNativePlatform() && !plate && hasPlateLikeText(recognizedText)) {
     try {
       const plateResult = await recognizeVehiclePlate(file, onProgress);
       if (plateResult.plate) {
