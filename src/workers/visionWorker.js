@@ -56,12 +56,27 @@ async function getClipModels() {
       env.allowRemoteModels = true;
 
       const modelId = "Xenova/clip-vit-base-patch32";
-      const progress_callback = (progress) => {
-        if (progress.status === "progress_total") {
-          publishModelStatus({
-            state: "loading",
-            progress: Math.round(progress.progress),
-          });
+      let textPct = 0;
+      let visionPct = 0;
+      let lastPublishedPct = -1;
+
+      const publishCombinedProgress = () => {
+        // Weight text (~42%) and vision (~58%) models proportionally to their file sizes
+        const combined = Math.min(99, Math.round(textPct * 0.42 + visionPct * 0.58));
+        if (combined > lastPublishedPct) {
+          lastPublishedPct = combined;
+          publishModelStatus({ state: "loading", progress: combined });
+        }
+      };
+
+      const makeProgressCallback = (setter) => (progress) => {
+        if (progress.status === "progress_total" || progress.status === "progress") {
+          const pct = Math.max(0, Math.min(100, Number(progress.progress) || 0));
+          setter(pct);
+          publishCombinedProgress();
+        } else if (progress.status === "done") {
+          setter(100);
+          publishCombinedProgress();
         }
       };
 
@@ -71,11 +86,12 @@ async function getClipModels() {
         CLIPTextModelWithProjection.from_pretrained(modelId, {
           device: "wasm",
           dtype: "q8",
-          progress_callback,
+          progress_callback: makeProgressCallback((p) => { textPct = Math.max(textPct, p); }),
         }),
         CLIPVisionModelWithProjection.from_pretrained(modelId, {
           device: "wasm",
           dtype: "q8",
+          progress_callback: makeProgressCallback((p) => { visionPct = Math.max(visionPct, p); }),
         }),
       ]);
 

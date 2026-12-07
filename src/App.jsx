@@ -190,15 +190,21 @@ const [filteredEntries, setFilteredEntries] = useState([]);
   const rawOcrPct     = (modelsPreviouslyCached || ocrStatus.state         === "ready") ? 100 : Math.max(0, Math.min(100, ocrStatus.progress         ?? 0));
   const rawVoicePct   = (modelsPreviouslyCached || moonshineStatus.state   === "ready") ? 100 : Math.max(0, Math.min(100, moonshineStatus.progress   ?? 0));
   const freezeRemoteBars = !modelsPreviouslyCached && !isOnline;
-  const smoothVisionPct = useSmoothedProgress(rawVisionPct, 0.01, freezeRemoteBars || visionModelStatus.state === "error");
-  const smoothOcrPct    = useSmoothedProgress(modelsPreviouslyCached ? 100 : (ocrQueued ? 0 : rawOcrPct), 0.07, ocrStatus.state === "error");
-  const smoothVoicePct  = useSmoothedProgress(rawVoicePct, 0.01, freezeRemoteBars || moonshineStatus.state === "error");
+  const smoothVisionPct = useSmoothedProgress(rawVisionPct, 0.12, freezeRemoteBars || visionModelStatus.state === "error");
+  const smoothOcrPct    = useSmoothedProgress(modelsPreviouslyCached ? 100 : (ocrQueued ? 0 : rawOcrPct), 0.12, ocrStatus.state === "error");
+  const smoothVoicePct  = useSmoothedProgress(rawVoicePct, 0.12, freezeRemoteBars || moonshineStatus.state === "error");
 
-  useEffect(() => {
-    if (!modelsPreviouslyCached && isAnyModelLoading && !modelsPopupDismissedRef.current) {
-      setShowModelsPopup(true);
-    }
-  }, [modelsPreviouslyCached, isAnyModelLoading]);
+  // Compute overall progress across models that are actually loading/pending (not already ready),
+  // so when only CLIP is downloading on mobile, the header pill matches the CLIP bar 1:1.
+  const pendingModelPcts = [
+    visionModelStatus.state !== "ready" ? smoothVisionPct : null,
+    ocrStatus.state !== "ready" ? (ocrQueued ? 0 : smoothOcrPct) : null,
+    moonshineStatus.state !== "ready" ? smoothVoicePct : null,
+  ].filter((v) => v !== null);
+  const overallLoadingPct =
+    pendingModelPcts.length > 0
+      ? Math.round(pendingModelPcts.reduce((a, b) => a + b, 0) / pendingModelPcts.length)
+      : 100;
 
   useEffect(() => {
     if (allModelsReady && !modelsPreviouslyCached) {
@@ -1443,7 +1449,7 @@ onClick={() => setOnboardingSlide((prev) => prev + 1)}
         {isDownloadPausedOffline
           ? "Paused (Offline)"
           : isAnyModelLoading
-            ? `AI Models ${Math.round((smoothVisionPct + smoothOcrPct + smoothVoicePct) / 3)}%`
+            ? `AI Models ${overallLoadingPct}%`
             : hasAnyModelError
               ? "AI Offline"
               : showAiReadyBadge && allModelsReady
