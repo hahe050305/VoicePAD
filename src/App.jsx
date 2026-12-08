@@ -600,16 +600,19 @@ return rms > 0.012;
     } else {
       listeningRef.current = true;
       bestVoiceHitsRef.current = [];
-      setIsListening(true);
       setVoiceTranscript("");
       setVoiceError("");
-      // Clear the previous feed so old results are not shown as voice matches
-      // while this recording is still waiting for speech.
-      setFilteredEntries([]);
-      setSearchMode("voice");
       try {
         await startHybridSpeechCapture({
           maxResults: 3,
+          onListeningStart: () => {
+            if (!listeningRef.current) return;
+            setIsListening(true);
+            // Clear the previous feed so old results are not shown as voice matches
+            // while this recording is still waiting for speech.
+            setFilteredEntries([]);
+            setSearchMode("voice");
+          },
           onProcessingStart: () => {
             listeningRef.current = false;
             setIsListening(false);
@@ -623,6 +626,8 @@ return rms > 0.012;
             listeningRef.current = false;
             setIsListening(false);
             setIsTranscribing(false);
+            setSearchMode("voice");
+            setFilteredEntries([]);
             setVoiceError(err?.message || "Voice recognition failed.");
           },
         });
@@ -631,6 +636,8 @@ return rms > 0.012;
         listeningRef.current = false;
         setIsListening(false);
         setIsTranscribing(false);
+        setSearchMode("voice");
+        setFilteredEntries([]);
         setVoiceError(err?.message || "Could not access microphone.");
         cancelHybridSpeechCapture();
       }

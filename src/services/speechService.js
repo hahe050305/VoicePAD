@@ -110,6 +110,7 @@ function isNativePermissionError(err) {
 export async function startHybridSpeechCapture({
   language,
   maxResults = 3,
+  onListeningStart,
   onResult,
   onProcessingStart,
   onError,
@@ -117,7 +118,7 @@ export async function startHybridSpeechCapture({
   const resolvedLanguage = language || (typeof navigator !== "undefined" && navigator.language) || "en-US";
   cancelHybridSpeechCapture();
 
-  const session = { cancelled: false, completed: false, onProcessingStart };
+  const session = { cancelled: false, completed: false, onListeningStart, onProcessingStart };
   activeSession = session;
 
   const complete = (rawMatches) => {
@@ -166,6 +167,7 @@ export async function startHybridSpeechCapture({
         if (session.cancelled) return;
 
         activeEngine = "native";
+        if (typeof onListeningStart === "function") onListeningStart();
         // partialResults: false lets the OS endpointer stop automatically when speech ends
         // and resolve with top-N ranked hypotheses.
         SpeechRecognition.start({
@@ -256,6 +258,12 @@ export async function startHybridSpeechCapture({
         }
       };
 
+      recognition.onstart = () => {
+        if (!session.cancelled && !session.completed && typeof onListeningStart === "function") {
+          onListeningStart();
+        }
+      };
+
       recognition.start();
       return;
     } catch (err) {
@@ -296,6 +304,9 @@ async function startWhisperFallback(session, complete, fail, onProcessingStart) 
         }
       },
     });
+    if (!session.cancelled && !session.completed && typeof session.onListeningStart === "function") {
+      session.onListeningStart();
+    }
   } catch (err) {
     fail(err);
   }
