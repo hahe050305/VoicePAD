@@ -87,11 +87,35 @@ export function prewarmMoonshine(delay = 0) {
   return moonshineWarmupPromise;
 }
 
-function runTask(type, payload) {
+function runTask(type, payload, timeoutMs = 0) {
   const w = getWorker();
   const id = ++requestId;
   return new Promise((resolve, reject) => {
-    pendingRequests.set(id, { resolve, reject });
+    let timer = null;
+    const cleanup = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    };
+    pendingRequests.set(id, {
+      resolve: (val) => {
+        cleanup();
+        resolve(val);
+      },
+      reject: (err) => {
+        cleanup();
+        reject(err);
+      },
+    });
+    if (timeoutMs > 0) {
+      timer = setTimeout(() => {
+        if (pendingRequests.has(id)) {
+          pendingRequests.delete(id);
+          reject(new Error("Voice transcription timed out. Please try again."));
+        }
+      }, timeoutMs);
+    }
     if (type === "transcribe") {
       w.postMessage({ id, type, audioData: payload });
     } else {
@@ -466,7 +490,7 @@ export async function transcribeCurrentAudioSnapshot() {
 
   liveSnapshotInFlight = true;
   try {
-    const result = await runTask("transcribe", prepared);
+    const result = await runTask("transcribe", prepared, 25000);
     return sanitizeTranscript(result?.text || "");
   } catch {
     return "";
@@ -560,7 +584,7 @@ export async function stopAudioCaptureAndTranscribe() {
       return "";
     }
 
-    const result = await runTask("transcribe", prepared);
+    const result = await runTask("transcribe", prepared, 25000);
     return sanitizeTranscript(result?.text || "");
   })();
 

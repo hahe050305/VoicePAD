@@ -591,6 +591,9 @@ return rms > 0.012;
         const manualMatches = await stopHybridSpeechCapture();
         if (Array.isArray(manualMatches)) {
           await runVoiceSearch(manualMatches);
+        } else if (manualMatches === null) {
+          // Session already completed or was never active — don't leave UI stuck in Thinking/Resolving
+          setIsTranscribing(false);
         }
       } catch (err) {
         console.warn("[Speech] Stop recognition error:", err);

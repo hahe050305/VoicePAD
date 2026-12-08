@@ -118,7 +118,7 @@ export async function startHybridSpeechCapture({
   const resolvedLanguage = language || (typeof navigator !== "undefined" && navigator.language) || "en-US";
   cancelHybridSpeechCapture();
 
-  const session = { cancelled: false, completed: false, onListeningStart, onProcessingStart };
+  const session = { cancelled: false, completed: false, onListeningStart, onProcessingStart, complete: null };
   activeSession = session;
 
   const complete = (rawMatches) => {
@@ -131,6 +131,7 @@ export async function startHybridSpeechCapture({
       onResult(matches);
     }
   };
+  session.complete = complete;
 
   const fail = (err) => {
     if (session.cancelled || session.completed) return;
@@ -317,23 +318,34 @@ async function startWhisperFallback(session, complete, fail, onProcessingStart) 
  */
 export async function stopHybridSpeechCapture() {
   const session = activeSession;
-  if (!session || session.cancelled || session.completed) return;
+  if (!session || session.cancelled || session.completed) return null;
 
   if (activeEngine === "native") {
     if (typeof session.onProcessingStart === "function") session.onProcessingStart();
+    // Safety fallback in case Android SpeechRecognizer.stop() neither resolves nor rejects
+    setTimeout(() => {
+      if (!session.cancelled && !session.completed && typeof session.complete === "function") {
+        session.complete([]);
+      }
+    }, 2500);
     try {
       const { SpeechRecognition } = await import("@capacitor-community/speech-recognition");
       await SpeechRecognition.stop();
     } catch { /* ignore */ }
-    return;
+    return undefined;
   }
 
   if (activeEngine === "web" && activeWebRecognition) {
     if (typeof session.onProcessingStart === "function") session.onProcessingStart();
+    setTimeout(() => {
+      if (!session.cancelled && !session.completed && typeof session.complete === "function") {
+        session.complete([]);
+      }
+    }, 2500);
     try {
       activeWebRecognition.stop();
     } catch { /* ignore */ }
-    return;
+    return undefined;
   }
 
   if (activeEngine === "whisper") {
@@ -345,6 +357,7 @@ export async function stopHybridSpeechCapture() {
         activeEngine = null;
         return sanitizeMatches(text ? [text] : []);
       }
+      return null;
     } catch (err) {
       if (!session.cancelled && !session.completed) {
         session.completed = true;
@@ -353,6 +366,8 @@ export async function stopHybridSpeechCapture() {
       throw err;
     }
   }
+
+  return null;
 }
 
 /**
