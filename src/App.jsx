@@ -114,6 +114,7 @@ function useSmoothedProgress(target, speed = 0.07, paused = false) {
 export default function App() {
   const [query, setQuery] = useState("");
   const [voiceTranscript, setVoiceTranscript] = useState("");
+  const [voiceError, setVoiceError] = useState("");
 const [searchMode, setSearchMode] = useState("all"); // "voice" | "text" | "all"
 const [filteredEntries, setFilteredEntries] = useState([]);
   const [allEntries, setAllEntries] = useState([]);
@@ -583,15 +584,25 @@ return rms > 0.012;
 
   const toggleListening = async () => {
     if (listeningRef.current) {
-      const manualMatches = await stopHybridSpeechCapture();
-      if (Array.isArray(manualMatches)) {
-        await runVoiceSearch(manualMatches);
+      listeningRef.current = false;
+      setIsListening(false);
+      setIsTranscribing(true);
+      try {
+        const manualMatches = await stopHybridSpeechCapture();
+        if (Array.isArray(manualMatches)) {
+          await runVoiceSearch(manualMatches);
+        }
+      } catch (err) {
+        console.warn("[Speech] Stop recognition error:", err);
+        setVoiceError(err?.message || "Voice recognition failed.");
+        setIsTranscribing(false);
       }
     } else {
       listeningRef.current = true;
       bestVoiceHitsRef.current = [];
       setIsListening(true);
       setVoiceTranscript("");
+      setVoiceError("");
       // Clear the previous feed so old results are not shown as voice matches
       // while this recording is still waiting for speech.
       setFilteredEntries([]);
@@ -599,6 +610,11 @@ return rms > 0.012;
       try {
         await startHybridSpeechCapture({
           maxResults: 3,
+          onProcessingStart: () => {
+            listeningRef.current = false;
+            setIsListening(false);
+            setIsTranscribing(true);
+          },
           onResult: (matches) => {
             void runVoiceSearch(matches);
           },
@@ -607,15 +623,15 @@ return rms > 0.012;
             listeningRef.current = false;
             setIsListening(false);
             setIsTranscribing(false);
+            setVoiceError(err?.message || "Voice recognition failed.");
           },
         });
-        if (!listeningRef.current) {
-          cancelHybridSpeechCapture();
-        }
       } catch (err) {
         console.error("[Speech] Failed to activate microphone:", err);
         listeningRef.current = false;
         setIsListening(false);
+        setIsTranscribing(false);
+        setVoiceError(err?.message || "Could not access microphone.");
         cancelHybridSpeechCapture();
       }
     }
@@ -624,8 +640,10 @@ return rms > 0.012;
   const clearVoiceSearch = () => {
     listeningRef.current = false;
     setIsListening(false);
+    setIsTranscribing(false);
     bestVoiceHitsRef.current = [];
     setVoiceTranscript("");
+    setVoiceError("");
     setSearchMode("all");
     setFilteredEntries(allEntries.slice(0, 20));
     cancelHybridSpeechCapture();
@@ -1777,16 +1795,20 @@ onClick={() => setOnboardingSlide((prev) => prev + 1)}
   <div className="py-12 text-center">
     <p className="text-slate-400 text-sm">
       {searchMode === "voice"
-        ? voiceTranscript
-          ? `No memories matched "${voiceTranscript}"`
-          : "No speech detected"
+        ? voiceError
+          ? voiceError
+          : voiceTranscript
+            ? `No memories matched "${voiceTranscript}"`
+            : "No speech detected"
         : `No memories found for "${query}"`}
     </p>
     <p className="text-slate-500 text-xs mt-1">
       {searchMode === "voice"
-        ? voiceTranscript
-          ? "Try speaking a different phrase or keyword."
-          : "Speak clearly near the microphone and try again."
+        ? voiceError
+          ? "Check microphone permissions or internet connection for first-time model download."
+          : voiceTranscript
+            ? "Try speaking a different phrase or keyword."
+            : "Speak clearly near the microphone and try again."
         : "Try a different phrase or add a label to your photo."}
     </p>
   </div>

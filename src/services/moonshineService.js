@@ -1,5 +1,6 @@
 // src/services/moonshineService.js
 import { Capacitor } from "@capacitor/core";
+import { voiceAdapter } from "./voiceAdapter.js";
 
 // Client service for on-device Moonshine Speech-to-Text.
 // Captures 16kHz mono PCM audio via Web Audio API and runs transcription in an offline Web Worker.
@@ -106,9 +107,12 @@ let activeMediaStream = null;
 let activeProcessor = null;
 let activeMuteGain = null;
 let activeMaxDurationTimer = null;
+let activeNoSpeechTimer = null;
 let recordedAudioChunks = [];
 let capturedSampleRate = 16000;
 let liveSnapshotInFlight = false;
+let usingNativeRecorder = false;
+let stopTranscribePromise = null;
 
 export function resampleTo16k(audioBuffer, sourceSampleRate) {
   if (!sourceSampleRate || sourceSampleRate === 16000) return audioBuffer;
@@ -226,9 +230,13 @@ export function preparePcmForMoonshine(pcm16k, minSamples = 16000 * 0.2) {
  */
 export async function startAudioCapture({
   onSpeechEnd = null,
-  silenceDurationMs = 1000,
-  maxDurationMs = 6000,
+  silenceDurationMs = 900,
+  noSpeechTimeoutMs = 4000,
+  maxDurationMs = 7000,
 } = {}) {
+  usingNativeRecorder = false;
+  stopTranscribePromise = null;
+
   // Create AudioContext synchronously during the user gesture before awaiting permissions/mic
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
   let ctx = null;
@@ -240,33 +248,67 @@ export async function startAudioCapture({
     }
   }
 
+  let ended = false;
+  const triggerEnd = () => {
+    if (ended) return;
+    ended = true;
+    if (activeMaxDurationTimer) {
+      clearTimeout(activeMaxDurationTimer);
+      activeMaxDurationTimer = null;
+    }
+    if (activeNoSpeechTimer) {
+      clearTimeout(activeNoSpeechTimer);
+      activeNoSpeechTimer = null;
+    }
+    if (typeof onSpeechEnd === "function") {
+      onSpeechEnd();
+    }
+  };
+
   try {
     if (Capacitor.isNativePlatform()) {
       try {
-        const { VoiceRecorder } = await import("capacitor-voice-recorder");
-        const perm = await VoiceRecorder.hasAudioRecordingPermission();
-        if (!perm?.value) {
-          await VoiceRecorder.requestAudioRecordingPermission();
-        }
+        await voiceAdapter.requestPermission();
       } catch (e) {
         console.warn("[Moonshine] Native mic permission check:", e);
       }
     }
 
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    let stream = null;
+    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+      try {
+        // Hardware-level constraints for noise reduction
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: { ideal: true },
+            noiseSuppression: { ideal: true },
+            autoGainControl: { ideal: true },
+            channelCount: 1,
+            sampleRate: { ideal: 16000 },
+          },
+        });
+      } catch (gumErr) {
+        if (!Capacitor.isNativePlatform()) {
+          throw gumErr;
+        }
+        console.warn("[Moonshine] WebView getUserMedia unavailable, using native VoiceRecorder:", gumErr);
+      }
+    } else if (!Capacitor.isNativePlatform()) {
       throw new Error("Microphone capture is not supported in this browser.");
     }
 
-    // 1. Hardware-level constraints for noise reduction
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        echoCancellation: { ideal: true },
-        noiseSuppression: { ideal: true },
-        autoGainControl: { ideal: true },
-        channelCount: 1,
-        sampleRate: { ideal: 16000 },
-      },
-    });
+    // Native fallback when WebView getUserMedia is unavailable/blocked
+    if (!stream && Capacitor.isNativePlatform()) {
+      if (ctx && ctx.state !== "closed") {
+        try { await ctx.close(); } catch { /* ignore */ }
+      }
+      usingNativeRecorder = true;
+      await voiceAdapter.startRecording();
+      if (typeof onSpeechEnd === "function" && maxDurationMs > 0) {
+        activeMaxDurationTimer = setTimeout(triggerEnd, Math.min(maxDurationMs, 5000));
+      }
+      return null;
+    }
 
     activeMediaStream = stream;
     recordedAudioChunks = [];
@@ -296,23 +338,18 @@ export async function startAudioCapture({
     let speechDetected = false;
     let silenceStartMs = null;
     let noiseFloorRms = 0.004;
-    let ended = false;
+    let peakSpeechRms = 0;
     const captureStartedAt = Date.now();
-
-    const triggerEnd = () => {
-      if (ended) return;
-      ended = true;
-      if (activeMaxDurationTimer) {
-        clearTimeout(activeMaxDurationTimer);
-        activeMaxDurationTimer = null;
-      }
-      if (typeof onSpeechEnd === "function") {
-        onSpeechEnd();
-      }
-    };
 
     if (typeof onSpeechEnd === "function" && maxDurationMs > 0) {
       activeMaxDurationTimer = setTimeout(triggerEnd, maxDurationMs);
+    }
+    if (typeof onSpeechEnd === "function" && noSpeechTimeoutMs > 0) {
+      activeNoSpeechTimer = setTimeout(() => {
+        if (!speechDetected) {
+          triggerEnd();
+        }
+      }, noSpeechTimeoutMs);
     }
 
     processor.onaudioprocess = (e) => {
@@ -337,10 +374,20 @@ export async function startAudioCapture({
         // Ignore the first 200ms in case of a mic-tap click
         if (Date.now() - captureStartedAt > 200 && rms > speechThreshold) {
           speechDetected = true;
+          peakSpeechRms = rms;
           silenceStartMs = null;
+          if (activeNoSpeechTimer) {
+            clearTimeout(activeNoSpeechTimer);
+            activeNoSpeechTimer = null;
+          }
         }
       } else {
-        const silenceThreshold = Math.max(0.005, noiseFloorRms * 1.3);
+        if (rms > peakSpeechRms) peakSpeechRms = rms;
+        const silenceThreshold = Math.max(
+          0.005,
+          noiseFloorRms * 1.35,
+          Math.min(0.025, peakSpeechRms * 0.22)
+        );
         if (rms < silenceThreshold) {
           const now = Date.now();
           if (silenceStartMs === null) {
@@ -368,6 +415,10 @@ export async function startAudioCapture({
     if (activeMaxDurationTimer) {
       clearTimeout(activeMaxDurationTimer);
       activeMaxDurationTimer = null;
+    }
+    if (activeNoSpeechTimer) {
+      clearTimeout(activeNoSpeechTimer);
+      activeNoSpeechTimer = null;
     }
     if (ctx && ctx.state !== "closed") {
       try { await ctx.close(); } catch { /* ignore */ }
@@ -429,6 +480,10 @@ function cleanupCaptureTimersAndNodes() {
     clearTimeout(activeMaxDurationTimer);
     activeMaxDurationTimer = null;
   }
+  if (activeNoSpeechTimer) {
+    clearTimeout(activeNoSpeechTimer);
+    activeNoSpeechTimer = null;
+  }
   if (activeProcessor) {
     try {
       activeProcessor.disconnect();
@@ -452,40 +507,76 @@ function cleanupCaptureTimersAndNodes() {
  * and transcribes using the offline Moonshine Web Worker.
  */
 export async function stopAudioCaptureAndTranscribe() {
-  cleanupCaptureTimersAndNodes();
+  if (stopTranscribePromise) {
+    return stopTranscribePromise;
+  }
 
-  const sampleRate = capturedSampleRate || activeAudioContext?.sampleRate || 16000;
+  stopTranscribePromise = (async () => {
+    cleanupCaptureTimersAndNodes();
 
-  if (activeAudioContext) {
-    try {
-      if (activeAudioContext.state !== "closed") {
-        await activeAudioContext.close();
+    let audioData = null;
+    let sampleRate = capturedSampleRate || activeAudioContext?.sampleRate || 16000;
+
+    if (usingNativeRecorder) {
+      usingNativeRecorder = false;
+      try {
+        const recording = await voiceAdapter.stopRecording();
+        const decoded = await voiceAdapter.decodeRecordingToPcm(recording);
+        if (decoded?.pcm) {
+          audioData = decoded.pcm;
+          sampleRate = decoded.sampleRate;
+        }
+      } catch (err) {
+        console.warn("[Moonshine] Native VoiceRecorder stop/decode failed:", err);
+        return "";
       }
-    } catch { /* The audio context may already be closed. */ }
-    activeAudioContext = null;
+    } else {
+      if (activeAudioContext) {
+        try {
+          if (activeAudioContext.state !== "closed") {
+            await activeAudioContext.close();
+          }
+        } catch { /* The audio context may already be closed. */ }
+        activeAudioContext = null;
+      }
+
+      if (recordedAudioChunks.length === 0) {
+        return "";
+      }
+
+      // Flatten collected chunks into a contiguous Float32Array
+      audioData = mergeChunks(recordedAudioChunks);
+      recordedAudioChunks = [];
+    }
+
+    if (!audioData || audioData.length === 0) {
+      return "";
+    }
+
+    // Resample from hardware rate to 16kHz for Moonshine
+    const pcm16k = resampleTo16k(audioData, sampleRate);
+    const prepared = preparePcmForMoonshine(pcm16k, 16000 * 0.2);
+    if (!prepared) {
+      return "";
+    }
+
+    const result = await runTask("transcribe", prepared);
+    return sanitizeTranscript(result?.text || "");
+  })();
+
+  try {
+    return await stopTranscribePromise;
+  } finally {
+    stopTranscribePromise = null;
   }
-
-  if (recordedAudioChunks.length === 0) {
-    return "";
-  }
-
-  // Flatten collected chunks into a contiguous Float32Array
-  const audioData = mergeChunks(recordedAudioChunks);
-  recordedAudioChunks = [];
-
-  // Resample from hardware rate to 16kHz for Moonshine
-  const pcm16k = resampleTo16k(audioData, sampleRate);
-  const prepared = preparePcmForMoonshine(pcm16k, 16000 * 0.2);
-  if (!prepared) {
-    return "";
-  }
-
-  const result = await runTask("transcribe", prepared);
-  return sanitizeTranscript(result?.text || "");
 }
 
 export function cancelAudioCapture() {
   cleanupCaptureTimersAndNodes();
+  if (usingNativeRecorder) {
+    usingNativeRecorder = false;
+    void voiceAdapter.stopRecording().catch(() => {});
+  }
   if (activeAudioContext) {
     try {
       if (activeAudioContext.state !== "closed") activeAudioContext.close();
@@ -493,4 +584,5 @@ export function cancelAudioCapture() {
     activeAudioContext = null;
   }
   recordedAudioChunks = [];
+  stopTranscribePromise = null;
 }

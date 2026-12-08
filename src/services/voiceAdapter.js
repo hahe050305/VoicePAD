@@ -35,4 +35,34 @@ export const voiceAdapter = {
       return result.value;
     }
   },
+
+  /**
+   * Decodes a base64 audio recording from capacitor-voice-recorder into mono Float32Array PCM
+   * along with its sampleRate so it can be resampled to 16kHz for Whisper.
+   */
+  async decodeRecordingToPcm(recording) {
+    if (!recording?.recordDataBase64) return null;
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return null;
+
+    const binary = atob(recording.recordDataBase64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+
+    const ctx = new AudioCtx();
+    try {
+      const audioBuffer = await ctx.decodeAudioData(bytes.buffer.slice(0));
+      const channel = audioBuffer.getChannelData(0);
+      return {
+        pcm: new Float32Array(channel),
+        sampleRate: audioBuffer.sampleRate || 16000,
+      };
+    } finally {
+      if (ctx.state !== "closed") {
+        await ctx.close().catch(() => {});
+      }
+    }
+  },
 };
