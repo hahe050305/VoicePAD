@@ -1089,11 +1089,45 @@ const extractTagsFromText = (text) => { if (!text || !text.trim()) return ["#ima
             let currentOcrText = "";
             let currentPlate = null;
             let generatedThumbnail = null;
+            let optimizedForOcr = null;
 
-            // 1. Storage preparation & thumbnail generation first so generatedThumbnail is ready
-            await prepareImageForStorage(file)
+            const updateConfidenceUi = async () => {
+              const updatedRecord = await db.images.get(entry.id);
+              const isLowConfidence = isLowConfidenceDetection(updatedRecord);
+
+              if (isLowConfidence) {
+                await db.images.update(entry.id, { clipFailed: true });
+                const markFailed = (item) => item.id === entry.id ? { ...item, clipFailed: true } : item;
+                setFilteredEntries((curr) => curr.map(markFailed));
+                setAllEntries((curr) => curr.map(markFailed));
+
+                // ONLY fire the ephemeral quick-anchor toast for genuinely unclassified images
+                if (i === 0) {
+                  setQuickAnchorToast((prev) => {
+                    if (prev?.timerId) clearTimeout(prev.timerId);
+                    return {
+                      entryId: entry.id,
+                      timerId: setTimeout(() => {
+                        setQuickAnchorToast((curr) => (curr?.entryId === entry.id ? null : curr));
+                      }, 8000),
+                    };
+                  });
+                }
+              } else {
+                await db.images.update(entry.id, { clipFailed: false });
+                const markSuccess = (item) => item.id === entry.id ? { ...item, clipFailed: false } : item;
+                setFilteredEntries((curr) => curr.map(markSuccess));
+                setAllEntries((curr) => curr.map(markSuccess));
+                // High confidence! If any toast was queued for this image, dismiss it
+                setQuickAnchorToast((prev) => (prev?.entryId === entry.id ? null : prev));
+              }
+            };
+
+            // 1. Storage preparation & thumbnail generation runs in parallel with native OCR
+            const storagePrepTask = prepareImageForStorage(file)
               .then(async ({ optimizedBlob, thumbnailBlob }) => {
                 generatedThumbnail = thumbnailBlob;
+                optimizedForOcr = optimizedBlob;
                 const patch = { imageBlob: optimizedBlob };
                 if (thumbnailBlob && thumbnailBlob !== file) {
                   patch.thumbnailBlob = thumbnailBlob;
@@ -1117,38 +1151,17 @@ const extractTagsFromText = (text) => { if (!text || !text.trim()) return ["#ima
                 console.warn("[Vision] Image optimization skipped:", optimizationError);
               });
 
-            // 2. Run CLIP embedding and OCR in parallel so fast native ML Kit OCR
-            // is never stalled behind CLIP's WASM inference on mobile.
-            const clipTask = (async () => {
-              if (!isVisionModelReady()) return;
-              try {
-                const imageForClip = generatedThumbnail || file;
-                const embedResult = await embedImage(imageForClip);
-                const embedding = Array.isArray(embedResult)
-                  ? embedResult
-                  : embedResult?.embedding;
-                const visualTags = Array.isArray(embedResult?.visualTags)
-                  ? embedResult.visualTags
-                  : [];
-
-                const patch = {};
-                if (embedding && Array.isArray(embedding)) {
-                  patch.embedding = embedding;
-                }
-                if (visualTags.length > 0) {
-                  patch.tags = visualTags;
-                }
-                if (Object.keys(patch).length > 0) {
-                  await syncCard(patch);
-                }
-              } catch (embedErr) {
-                console.warn("[Vision] CLIP embedding pass failed:", embedErr);
-              }
-            })();
-
+            // 2. Run OCR immediately when _nativePath is present (zero-copy ML Kit),
+            // or after storagePrepTask produces optimizedBlob when _nativePath is absent.
+            // Update the card and predictive UI right away without waiting for CLIP.
             const ocrTask = (async () => {
               try {
-                const ocrResult = await performOCR(file);
+                let ocrInput = file;
+                if (!file?._nativePath) {
+                  await storagePrepTask;
+                  ocrInput = optimizedForOcr || file;
+                }
+                const ocrResult = await performOCR(ocrInput);
                 const extractedText = typeof ocrResult === "string" ? ocrResult : (ocrResult?.text || "");
                 currentPlate = typeof ocrResult === "object" && ocrResult?.plate ? ocrResult.plate : null;
                 const structuredIds = typeof ocrResult === "object" && Array.isArray(ocrResult?.structuredIds) ? ocrResult.structuredIds : [];
@@ -1170,49 +1183,49 @@ const extractTagsFromText = (text) => { if (!text || !text.trim()) return ["#ima
                   "#photo",
                 ])).filter(isValidTag);
 
-                // Update the UI card with OCR results as soon as ready
+                // Update the UI card and predictive/quick-anchor state as soon as OCR is ready
                 await syncCard({
                   ocr: currentOcrText,
                   isPureImage: !currentPlate && structuredIds.length === 0 && (currentOcrText.length === 0 || isPureImageText(currentOcrText)),
                   tags: ocrTags.length > 0 ? ocrTags : ["#photo"],
                 });
+                await updateConfidenceUi();
               } catch (ocrErr) {
                 console.warn("[Vision] OCR detection pass failed:", ocrErr);
               }
             })();
 
-            await Promise.all([clipTask, ocrTask]);
+            // 3. Run CLIP embedding in parallel (waits for thumbnail, never blocks OCR UI)
+            const clipTask = (async () => {
+              if (!isVisionModelReady()) return;
+              try {
+                await storagePrepTask;
+                const imageForClip = generatedThumbnail || file;
+                const embedResult = await embedImage(imageForClip);
+                const embedding = Array.isArray(embedResult)
+                  ? embedResult
+                  : embedResult?.embedding;
+                const visualTags = Array.isArray(embedResult?.visualTags)
+                  ? embedResult.visualTags
+                  : [];
 
-            // Low-confidence check: Did CLIP / OCR fail to classify or find a specific object?
-            const updatedRecord = await db.images.get(entry.id);
-            const isLowConfidence = isLowConfidenceDetection(updatedRecord);
-
-            if (isLowConfidence) {
-              await db.images.update(entry.id, { clipFailed: true });
-              const markFailed = (item) => item.id === entry.id ? { ...item, clipFailed: true } : item;
-              setFilteredEntries((curr) => curr.map(markFailed));
-              setAllEntries((curr) => curr.map(markFailed));
-
-              // ONLY fire the ephemeral quick-anchor toast for genuinely unclassified images
-              if (i === 0) {
-                setQuickAnchorToast((prev) => {
-                  if (prev?.timerId) clearTimeout(prev.timerId);
-                  return {
-                    entryId: entry.id,
-                    timerId: setTimeout(() => {
-                      setQuickAnchorToast((curr) => (curr?.entryId === entry.id ? null : curr));
-                    }, 8000),
-                  };
-                });
+                const patch = {};
+                if (embedding && Array.isArray(embedding)) {
+                  patch.embedding = embedding;
+                }
+                if (visualTags.length > 0) {
+                  patch.tags = visualTags;
+                }
+                if (Object.keys(patch).length > 0) {
+                  await syncCard(patch);
+                }
+                await updateConfidenceUi();
+              } catch (embedErr) {
+                console.warn("[Vision] CLIP embedding pass failed:", embedErr);
               }
-            } else {
-              await db.images.update(entry.id, { clipFailed: false });
-              const markSuccess = (item) => item.id === entry.id ? { ...item, clipFailed: false } : item;
-              setFilteredEntries((curr) => curr.map(markSuccess));
-              setAllEntries((curr) => curr.map(markSuccess));
-              // High confidence! If any toast was queued for this image, dismiss it
-              setQuickAnchorToast((prev) => (prev?.entryId === entry.id ? null : prev));
-            }
+            })();
+
+            await Promise.all([storagePrepTask, ocrTask, clipTask]);
           } catch (err) {
             console.error("[Vision] Image processing failed:", err);
           } finally {
