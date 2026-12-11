@@ -1,11 +1,23 @@
 // src/workers/moonshineWorker.js
-// 100% Offline Speech-to-Text Fallback Worker using Whisper (onnx-community/whisper-base.en).
-// Used when native OS / Web SpeechRecognition is unavailable.
+// 100% Offline Speech-to-Text Fallback Worker using Whisper (onnx-community/whisper-tiny.en).
+// Supports both bundled APK local models (/models/...) and Browser Cache API.
 
 let pipelinePromise = null;
 
 function postStatus(status) {
   self.postMessage({ type: "STATUS", ...status });
+}
+
+async function hasLocalModelFiles(modelId) {
+  try {
+    const res = await fetch(`/models/${modelId}/config.json`, { method: "GET" });
+    if (!res.ok) return false;
+    const contentType = res.headers.get("content-type") || "";
+    // Guard against Vite SPA fallback returning index.html with 200 OK
+    return contentType.includes("application/json") || contentType.includes("text/plain");
+  } catch {
+    return false;
+  }
 }
 
 async function getTranscriber() {
@@ -21,12 +33,14 @@ async function getTranscriber() {
         isCacheAvailable = false;
       }
 
+      const modelId = "onnx-community/whisper-tiny.en";
+      const localBundled = await hasLocalModelFiles(modelId);
+
       env.useBrowserCache = true;
       env.useWasmCache = isCacheAvailable;
-      env.allowLocalModels = false;
-      env.allowRemoteModels = true;
-
-      const modelId = "onnx-community/whisper-base.en";
+      env.localModelPath = "/models/";
+      env.allowLocalModels = localBundled;
+      env.allowRemoteModels = !localBundled;
 
       const progress_callback = (progress) => {
         if (progress.status === "progress_total" || progress.status === "progress") {

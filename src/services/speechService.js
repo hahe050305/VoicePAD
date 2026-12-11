@@ -1,8 +1,8 @@
 // src/services/speechService.js
 // Hybrid Speech-to-Text orchestrator:
-// 1. Mobile (Capacitor Android/iOS): Native OS SpeechRecognizer via @capacitor-community/speech-recognition
+// 1. Mobile (Capacitor Android/iOS): Native OS SpeechRecognizer via @capacitor-community/speech-recognition (popup: true)
 // 2. Web (Desktop/Mobile Browser): Web Speech API (SpeechRecognition / webkitSpeechRecognition)
-// 3. Offline Fallback: On-device Whisper (onnx-community/whisper-base.en) via moonshineService
+// 3. Offline Fallback: On-device Whisper (onnx-community/whisper-tiny.en) via moonshineService
 
 import { Capacitor } from "@capacitor/core";
 import {
@@ -78,7 +78,10 @@ export function prewarmSpeech() {
   return prewarmPromise;
 }
 
-// ---------------------------------------------------------------------------
+function isNativeCancelError(err) {
+  const msg = String(err?.message || err || "").toLowerCase();
+  return msg.includes("cancel") || msg.includes("dismiss");
+}
 // Active capture session state
 let activeEngine = null; // "native" | "web" | "whisper" | null
 let activeWebRecognition = null;
@@ -169,13 +172,13 @@ export async function startHybridSpeechCapture({
 
         activeEngine = "native";
         if (typeof onListeningStart === "function") onListeningStart();
-        // partialResults: false lets the OS endpointer stop automatically when speech ends
-        // and resolve with top-N ranked hypotheses.
+        // popup: true uses Android's foreground Google voice sheet, which handles
+        // mic focus, noise suppression, and end-of-speech reliably across OEMs.
         SpeechRecognition.start({
           language: resolvedLanguage,
           maxResults,
           partialResults: false,
-          popup: false,
+          popup: true,
         })
           .then((res) => {
             if (session.cancelled || session.completed) return;
@@ -184,17 +187,15 @@ export async function startHybridSpeechCapture({
               if (typeof onProcessingStart === "function") onProcessingStart();
               complete(matches);
             } else {
-              // Empty native result on Android often indicates a broken/missing
-              // RecognitionService — fall back to on-device Whisper.
-              console.warn("[Speech] Native STT returned empty matches, falling back to Whisper");
-              activeEngine = null;
-              void startWhisperFallback(session, complete, fail, onProcessingStart);
+              complete([]);
             }
           })
           .catch((err) => {
             if (session.cancelled || session.completed) return;
             if (isNativePermissionError(err)) {
               fail(err);
+            } else if (isNativeCancelError(err)) {
+              complete([]);
             } else {
               console.warn("[Speech] Native STT failed, falling back to on-device Whisper:", err);
               activeEngine = null;
@@ -283,9 +284,21 @@ async function startWhisperFallback(session, complete, fail, onProcessingStart) 
     if (!whisperUnsubscribe) {
       whisperUnsubscribe = subscribeMoonshineStatus((s) => updateStatus(s));
     }
-    void prewarmMoonshine();
+    // Verify Whisper is ready/cached before starting audio capture when offline,
+    // so we never flicker into "Listening..." and fail after recording.
+    const isOffline = typeof navigator !== "undefined" && navigator.onLine === false;
+    if (isOffline && speechStatus.state !== "ready") {
+      const warmed = await prewarmMoonshine(0);
+      if (!warmed || speechStatus.state !== "ready") {
+        throw new Error("Offline voice model is not cached yet. Connect to the internet briefly to finish setup.");
+      }
+    } else {
+      void prewarmMoonshine();
+    }
+    if (session.cancelled || session.completed) return;
+
     await startAudioCapture({
-      silenceDurationMs: 900,
+      silenceDurationMs: 700,
       noSpeechTimeoutMs: 4000,
       maxDurationMs: 7000,
       onSpeechEnd: async () => {

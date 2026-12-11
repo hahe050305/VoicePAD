@@ -129,7 +129,7 @@ const [filteredEntries, setFilteredEntries] = useState([]);
   const [ocrQueued, setOcrQueued] = useState(true);
   const [modelsPreviouslyCached, setModelsPreviouslyCached] = useState(() => {
     try {
-      return typeof window !== "undefined" && localStorage.getItem("voicepad_models_cached") === "true";
+      return typeof window !== "undefined" && localStorage.getItem("voicepad_models_cached_v2") === "true";
     } catch {
       return false;
     }
@@ -211,7 +211,7 @@ const [filteredEntries, setFilteredEntries] = useState([]);
     if (allModelsReady && !modelsPreviouslyCached) {
       setModelsPreviouslyCached(true);
       try {
-        localStorage.setItem("voicepad_models_cached", "true");
+        localStorage.setItem("voicepad_models_cached_v2", "true");
       } catch { /* ignore storage errors */ }
       const closeTimer = setTimeout(() => setShowModelsPopup(false), 2200);
       return () => clearTimeout(closeTimer);
