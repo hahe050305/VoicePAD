@@ -162,11 +162,17 @@ export async function startHybridSpeechCapture({
       const { available } = await SpeechRecognition.available();
       if (available) {
         let perm = await SpeechRecognition.checkPermissions();
+        let promptedPermission = false;
         if (perm.speechRecognition !== "granted") {
+          promptedPermission = true;
           perm = await SpeechRecognition.requestPermissions();
         }
         if (perm.speechRecognition !== "granted") {
           throw new Error("Microphone speech permission was denied.");
+        }
+        if (promptedPermission) {
+          // Brief pause so the Android permission dialog finishes dismissing before recording starts
+          await new Promise((resolve) => setTimeout(resolve, 350));
         }
         if (session.cancelled) return;
 

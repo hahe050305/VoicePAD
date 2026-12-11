@@ -292,7 +292,14 @@ export async function startAudioCapture({
   try {
     if (Capacitor.isNativePlatform()) {
       try {
-        await voiceAdapter.requestPermission();
+        const alreadyGranted = await voiceAdapter.hasPermission();
+        if (!alreadyGranted) {
+          const granted = await voiceAdapter.requestPermission();
+          if (granted) {
+            // Brief pause so the Android permission dialog finishes dismissing before capture starts
+            await new Promise((resolve) => setTimeout(resolve, 350));
+          }
+        }
       } catch (e) {
         console.warn("[Moonshine] Native mic permission check:", e);
       }

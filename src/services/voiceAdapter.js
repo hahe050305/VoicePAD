@@ -9,6 +9,14 @@ import { VoiceRecorder } from "capacitor-voice-recorder";
 export const voiceAdapter = {
   isNative: Capacitor.isNativePlatform(),
 
+  async hasPermission() {
+    if (Capacitor.isNativePlatform()) {
+      const { value } = await VoiceRecorder.hasAudioRecordingPermission();
+      return Boolean(value);
+    }
+    return true;
+  },
+
   async requestPermission() {
     if (Capacitor.isNativePlatform()) {
       const { value } = await VoiceRecorder.requestAudioRecordingPermission();
