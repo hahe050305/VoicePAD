@@ -365,11 +365,7 @@ async function startWhisperFallback(session, complete, fail, onProcessingStart) 
           const text = await stopAudioCaptureAndTranscribe();
           complete(text ? [text] : []);
         } catch (err) {
-          if (typeof navigator !== "undefined" && navigator.onLine === false) {
-            fail(new Error("Offline voice model is not cached yet. Connect to the internet briefly to finish setup."));
-          } else {
-            fail(err);
-          }
+          fail(err instanceof Error ? err : new Error(String(err || "Offline voice transcription failed.")));
         }
       },
     });

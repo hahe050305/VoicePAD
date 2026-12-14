@@ -12,9 +12,21 @@ async function hasLocalModelFiles(modelId) {
   try {
     const res = await fetch(`/models/${modelId}/config.json`, { method: "GET" });
     if (!res.ok) return false;
+    // Parse JSON to guard against Vite SPA fallback returning index.html with 200 OK
+    // without relying on strict Content-Type headers in Capacitor WebView.
+    const cfg = await res.json();
+    return Boolean(cfg && typeof cfg === "object");
+  } catch {
+    return false;
+  }
+}
+
+async function hasLocalOrtWasm() {
+  try {
+    const res = await fetch("/ort/ort-wasm-simd-threaded.asyncify.mjs", { method: "HEAD" });
+    if (!res.ok) return false;
     const contentType = res.headers.get("content-type") || "";
-    // Guard against Vite SPA fallback returning index.html with 200 OK
-    return contentType.includes("application/json") || contentType.includes("text/plain");
+    return !contentType.includes("text/html");
   } catch {
     return false;
   }
@@ -30,17 +42,32 @@ async function getTranscriber() {
       try {
         isCacheAvailable = typeof caches !== "undefined" && typeof caches.open === "function";
       } catch {
-        isCacheAvailable = false;
+        // Cache API unavailable in this context
       }
 
       const modelId = "onnx-community/whisper-tiny.en";
-      const localBundled = await hasLocalModelFiles(modelId);
+      const [localBundled, localOrt] = await Promise.all([
+        hasLocalModelFiles(modelId),
+        hasLocalOrtWasm(),
+      ]);
 
       env.useBrowserCache = true;
       env.useWasmCache = isCacheAvailable;
       env.localModelPath = "/models/";
       env.allowLocalModels = localBundled;
       env.allowRemoteModels = !localBundled;
+
+      if (env.backends?.onnx?.wasm) {
+        if (localOrt) {
+          env.backends.onnx.wasm.wasmPaths = {
+            mjs: "/ort/ort-wasm-simd-threaded.asyncify.mjs",
+            wasm: "/ort/ort-wasm-simd-threaded.asyncify.wasm",
+          };
+        }
+        if (!self.crossOriginIsolated) {
+          env.backends.onnx.wasm.numThreads = 1;
+        }
+      }
 
       const progress_callback = (progress) => {
         if (progress.status === "progress_total" || progress.status === "progress") {

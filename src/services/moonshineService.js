@@ -497,7 +497,7 @@ export async function transcribeCurrentAudioSnapshot() {
 
   liveSnapshotInFlight = true;
   try {
-    const result = await runTask("transcribe", prepared, 25000);
+    const result = await runTask("transcribe", prepared, 45000);
     return sanitizeTranscript(result?.text || "");
   } catch {
     return "";
@@ -591,7 +591,7 @@ export async function stopAudioCaptureAndTranscribe() {
       return "";
     }
 
-    const result = await runTask("transcribe", prepared, 25000);
+    const result = await runTask("transcribe", prepared, 45000);
     return sanitizeTranscript(result?.text || "");
   })();
 
