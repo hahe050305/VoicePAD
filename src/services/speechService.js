@@ -61,8 +61,10 @@ export function prewarmSpeech() {
     }
 
     if (hasNative || hasWeb) {
-      // Delay Whisper warmup slightly so CLIP gets network priority first.
-      await prewarmMoonshine(1500);
+      // Delay Whisper warmup slightly when online so CLIP gets startup priority first;
+      // when offline, Whisper is the primary engine so start warming immediately.
+      const isOffline = typeof navigator !== "undefined" && navigator.onLine === false;
+      await prewarmMoonshine(isOffline ? 0 : 1500);
       return { engine: hasNative ? "native" : "web" };
     }
 

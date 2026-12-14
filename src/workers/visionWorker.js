@@ -27,6 +27,28 @@ function normalizeVector(data) {
   return Array.from(normalized);
 }
 
+async function hasLocalClipFiles(modelId) {
+  try {
+    const res = await fetch(`/models/${modelId}/config.json`, { method: "GET" });
+    if (!res.ok) return false;
+    const cfg = await res.json();
+    return Boolean(cfg && typeof cfg === "object");
+  } catch {
+    return false;
+  }
+}
+
+async function hasLocalOrtWasm() {
+  try {
+    const res = await fetch("/ort/ort-wasm-simd-threaded.asyncify.mjs", { method: "HEAD" });
+    if (!res.ok) return false;
+    const contentType = res.headers.get("content-type") || "";
+    return !contentType.includes("text/html");
+  } catch {
+    return false;
+  }
+}
+
 async function getClipModels() {
   if (!clipPromise) {
     publishModelStatus({ state: "loading", progress: null });
@@ -48,14 +70,32 @@ async function getClipModels() {
       try {
         isCacheAvailable = typeof caches !== "undefined" && typeof caches.open === "function";
       } catch {
-        isCacheAvailable = false;
+        // Cache API unavailable in this context
       }
-      env.useBrowserCache = true;        // always try Cache API
-      env.useWasmCache = isCacheAvailable;
-      env.allowLocalModels = false;
-      env.allowRemoteModels = true;
 
       const modelId = "Xenova/clip-vit-base-patch32";
+      const [localBundled, localOrt] = await Promise.all([
+        hasLocalClipFiles(modelId),
+        hasLocalOrtWasm(),
+      ]);
+
+      env.useBrowserCache = true;        // always try Cache API
+      env.useWasmCache = isCacheAvailable;
+      env.localModelPath = "/models/";
+      env.allowLocalModels = localBundled;
+      env.allowRemoteModels = !localBundled;
+
+      if (env.backends?.onnx?.wasm) {
+        if (localOrt) {
+          env.backends.onnx.wasm.wasmPaths = {
+            mjs: "/ort/ort-wasm-simd-threaded.asyncify.mjs",
+            wasm: "/ort/ort-wasm-simd-threaded.asyncify.wasm",
+          };
+        }
+        if (!self.crossOriginIsolated) {
+          env.backends.onnx.wasm.numThreads = 1;
+        }
+      }
       let textPct = 0;
       let visionPct = 0;
       let lastPublishedPct = -1;

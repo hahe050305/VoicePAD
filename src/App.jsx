@@ -1215,8 +1215,7 @@ const extractTagsFromText = (text) => { if (!text || !text.trim()) return ["#ima
             })();
 
             // 3. Run CLIP embedding in parallel (waits for thumbnail, never blocks OCR UI)
-            const clipTask = (async () => {
-              if (!isVisionModelReady()) return;
+            const runClipEnrichment = async () => {
               try {
                 await storagePrepTask;
                 const imageForClip = generatedThumbnail || file;
@@ -1242,6 +1241,23 @@ const extractTagsFromText = (text) => { if (!text || !text.trim()) return ["#ima
               } catch (embedErr) {
                 console.warn("[Vision] CLIP embedding pass failed:", embedErr);
               }
+            };
+
+            const clipTask = (async () => {
+              if (!isVisionModelReady()) {
+                // Defer CLIP enrichment until background warmup finishes so photo save never stalls
+                const warmup = prewarmVisionModel(0);
+                if (warmup && typeof warmup.then === "function") {
+                  void warmup.then((res) => {
+                    if (res && isVisionModelReady()) {
+                      return runClipEnrichment();
+                    }
+                    return undefined;
+                  });
+                }
+                return;
+              }
+              await runClipEnrichment();
             })();
 
             await Promise.all([storagePrepTask, ocrTask, clipTask]);
