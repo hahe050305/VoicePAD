@@ -388,6 +388,15 @@ export async function stopHybridSpeechCapture() {
   const session = activeSession;
   if (!session || session.cancelled || session.completed) return null;
 
+  if (!activeEngine) {
+    // Capture is still in pre-flight permission/availability checks; cancel it
+    // so it does not start listening in the background after the user tapped stop.
+    session.cancelled = true;
+    activeSession = null;
+    cleanupNativeListener();
+    return null;
+  }
+
   if (activeEngine === "native") {
     if (typeof session.onProcessingStart === "function" && !session.processingStarted) {
       session.processingStarted = true;

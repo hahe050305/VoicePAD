@@ -358,6 +358,7 @@ getImageSource(selectedEntry.id)
   }, [selectedEntry?.id, selectedEntry?.type]);
 
   const listeningRef = useRef(false);
+  const voiceSessionIdRef = useRef(0);
   const audioStreamRef = useRef(null);
   const audioContextRef = useRef(null);
   const audioAnalyserRef = useRef(null);
@@ -537,7 +538,8 @@ return rms > 0.012;
     };
   }, [stopAudioPipeline]);
 
-  const runVoiceSearch = useCallback(async (matches) => {
+  const runVoiceSearch = useCallback(async (matches, sessionId = voiceSessionIdRef.current) => {
+    if (sessionId !== voiceSessionIdRef.current) return;
     listeningRef.current = false;
     setIsListening(false);
     setIsTranscribing(true);
@@ -554,7 +556,9 @@ return rms > 0.012;
           let matchedHits = [];
           let matchedQuery = candidates[0];
           for (const candidate of candidates) {
+            if (sessionId !== voiceSessionIdRef.current) return;
             const bestHit = await fastSearch(candidate, { allowAllOnEmpty: false, vectorTimeout: 600 });
+            if (sessionId !== voiceSessionIdRef.current) return;
             const hits = Array.isArray(bestHit) ? bestHit : bestHit ? [bestHit] : [];
             if (hits.length > 0) {
               matchedHits = hits;
@@ -562,45 +566,56 @@ return rms > 0.012;
               break;
             }
           }
+          if (sessionId !== voiceSessionIdRef.current) return;
           setVoiceTranscript(matchedQuery);
           bestVoiceHitsRef.current = matchedHits;
           setFilteredEntries(matchedHits);
         } finally {
-          setIsSearching(false);
+          if (sessionId === voiceSessionIdRef.current) {
+            setIsSearching(false);
+          }
         }
       } else {
+        if (sessionId !== voiceSessionIdRef.current) return;
         bestVoiceHitsRef.current = [];
         setVoiceTranscript("");
         setFilteredEntries([]);
       }
     } catch (err) {
+      if (sessionId !== voiceSessionIdRef.current) return;
       console.warn("[Speech] STT search error:", err);
       bestVoiceHitsRef.current = [];
       setFilteredEntries([]);
     } finally {
-      setIsTranscribing(false);
+      if (sessionId === voiceSessionIdRef.current) {
+        setIsTranscribing(false);
+      }
     }
   }, []);
 
   const toggleListening = async () => {
     if (listeningRef.current) {
+      const activeSessionId = voiceSessionIdRef.current;
       listeningRef.current = false;
       setIsListening(false);
       setIsTranscribing(true);
       try {
         const manualMatches = await stopHybridSpeechCapture();
+        if (activeSessionId !== voiceSessionIdRef.current) return;
         if (Array.isArray(manualMatches)) {
-          await runVoiceSearch(manualMatches);
+          await runVoiceSearch(manualMatches, activeSessionId);
         } else if (manualMatches === null) {
           // Session already completed or was never active — don't leave UI stuck in Thinking/Resolving
           setIsTranscribing(false);
         }
       } catch (err) {
+        if (activeSessionId !== voiceSessionIdRef.current) return;
         console.warn("[Speech] Stop recognition error:", err);
         setVoiceError(err?.message || "Voice recognition failed.");
         setIsTranscribing(false);
       }
     } else {
+      const sessionId = ++voiceSessionIdRef.current;
       listeningRef.current = true;
       bestVoiceHitsRef.current = [];
       setVoiceTranscript("");
@@ -609,7 +624,7 @@ return rms > 0.012;
         await startHybridSpeechCapture({
           maxResults: 3,
           onListeningStart: () => {
-            if (!listeningRef.current) return;
+            if (!listeningRef.current || sessionId !== voiceSessionIdRef.current) return;
             setIsListening(true);
             // Clear the previous feed so old results are not shown as voice matches
             // while this recording is still waiting for speech.
@@ -617,14 +632,16 @@ return rms > 0.012;
             setSearchMode("voice");
           },
           onProcessingStart: () => {
+            if (sessionId !== voiceSessionIdRef.current) return;
             listeningRef.current = false;
             setIsListening(false);
             setIsTranscribing(true);
           },
           onResult: (matches) => {
-            void runVoiceSearch(matches);
+            void runVoiceSearch(matches, sessionId);
           },
           onError: (err) => {
+            if (sessionId !== voiceSessionIdRef.current) return;
             console.warn("[Speech] Recognition error:", err);
             listeningRef.current = false;
             setIsListening(false);
@@ -635,6 +652,7 @@ return rms > 0.012;
           },
         });
       } catch (err) {
+        if (sessionId !== voiceSessionIdRef.current) return;
         console.error("[Speech] Failed to activate microphone:", err);
         listeningRef.current = false;
         setIsListening(false);
@@ -648,6 +666,7 @@ return rms > 0.012;
   };
 
   const clearVoiceSearch = () => {
+    voiceSessionIdRef.current += 1;
     listeningRef.current = false;
     setIsListening(false);
     setIsTranscribing(false);
