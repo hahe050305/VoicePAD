@@ -1,6 +1,6 @@
 // src/services/speechService.js
 // Hybrid Speech-to-Text orchestrator:
-// 1. Mobile (Capacitor Android/iOS): Native OS SpeechRecognizer via @capacitor-community/speech-recognition (popup: true)
+// 1. Mobile (Capacitor Android/iOS): Native OS SpeechRecognizer via @capacitor-community/speech-recognition (headless, popup: false)
 // 2. Web (Desktop/Mobile Browser): Web Speech API (SpeechRecognition / webkitSpeechRecognition)
 // 3. Offline Fallback: On-device Whisper (onnx-community/whisper-tiny.en) via moonshineService
 
@@ -78,14 +78,29 @@ export function prewarmSpeech() {
   return prewarmPromise;
 }
 
-function isNativeCancelError(err) {
-  const msg = String(err?.message || err || "").toLowerCase();
-  return msg.includes("cancel") || msg.includes("dismiss");
+function isNativeNoSpeechOrCancelError(err) {
+  const msg = String(err?.message || err || "").toLowerCase().trim();
+  return (
+    msg === "0" ||
+    msg.includes("cancel") ||
+    msg.includes("dismiss") ||
+    msg.includes("no match") ||
+    msg.includes("no speech")
+  );
 }
 // Active capture session state
 let activeEngine = null; // "native" | "web" | "whisper" | null
 let activeWebRecognition = null;
+let activeNativeListener = null;
 let activeSession = null;
+
+function cleanupNativeListener() {
+  const listener = activeNativeListener;
+  activeNativeListener = null;
+  if (listener && typeof listener.remove === "function") {
+    listener.remove().catch(() => {});
+  }
+}
 
 function sanitizeMatches(rawMatches) {
   if (!Array.isArray(rawMatches)) return [];
@@ -121,14 +136,30 @@ export async function startHybridSpeechCapture({
   const resolvedLanguage = language || (typeof navigator !== "undefined" && navigator.language) || "en-US";
   cancelHybridSpeechCapture();
 
-  const session = { cancelled: false, completed: false, onListeningStart, onProcessingStart, complete: null };
+  const session = {
+    cancelled: false,
+    completed: false,
+    processingStarted: false,
+    onListeningStart,
+    onProcessingStart,
+    complete: null,
+  };
   activeSession = session;
+
+  const triggerProcessingStart = () => {
+    if (session.cancelled || session.completed || session.processingStarted) return;
+    session.processingStarted = true;
+    if (typeof onProcessingStart === "function") {
+      onProcessingStart();
+    }
+  };
 
   const complete = (rawMatches) => {
     if (session.cancelled || session.completed) return;
     session.completed = true;
     activeEngine = null;
     activeWebRecognition = null;
+    cleanupNativeListener();
     const matches = sanitizeMatches(rawMatches);
     if (typeof onResult === "function") {
       onResult(matches);
@@ -141,6 +172,7 @@ export async function startHybridSpeechCapture({
     session.completed = true;
     activeEngine = null;
     activeWebRecognition = null;
+    cleanupNativeListener();
     if (typeof onError === "function") {
       onError(err);
     }
@@ -177,20 +209,36 @@ export async function startHybridSpeechCapture({
         if (session.cancelled) return;
 
         activeEngine = "native";
+        cleanupNativeListener();
+        try {
+          activeNativeListener = await SpeechRecognition.addListener("listeningState", (state) => {
+            if (session.cancelled || session.completed) return;
+            if (state?.status === "stopped") {
+              triggerProcessingStart();
+            }
+          });
+        } catch {
+          // Listener registration is optional; start() promise still resolves/rejects.
+        }
+        if (session.cancelled) {
+          cleanupNativeListener();
+          return;
+        }
         if (typeof onListeningStart === "function") onListeningStart();
-        // popup: true uses Android's foreground Google voice sheet, which handles
-        // mic focus, noise suppression, and end-of-speech reliably across OEMs.
+        // popup: false binds directly to Android's default RecognitionService (Google Speech
+        // Service on GMS devices) without showing the system voice sheet popup, so VoicePad's
+        // own Voice Orb handles the listening/thinking UI while keeping Google STT accuracy.
         SpeechRecognition.start({
           language: resolvedLanguage,
           maxResults,
           partialResults: false,
-          popup: true,
+          popup: false,
         })
           .then((res) => {
             if (session.cancelled || session.completed) return;
             const matches = sanitizeMatches(res?.matches || []);
             if (matches.length > 0) {
-              if (typeof onProcessingStart === "function") onProcessingStart();
+              triggerProcessingStart();
               complete(matches);
             } else {
               complete([]);
@@ -200,12 +248,13 @@ export async function startHybridSpeechCapture({
             if (session.cancelled || session.completed) return;
             if (isNativePermissionError(err)) {
               fail(err);
-            } else if (isNativeCancelError(err)) {
+            } else if (isNativeNoSpeechOrCancelError(err)) {
               complete([]);
             } else {
               console.warn("[Speech] Native STT failed, falling back to on-device Whisper:", err);
               activeEngine = null;
-              void startWhisperFallback(session, complete, fail, onProcessingStart);
+              cleanupNativeListener();
+              void startWhisperFallback(session, complete, fail, triggerProcessingStart);
             }
           });
         return;
@@ -304,9 +353,9 @@ async function startWhisperFallback(session, complete, fail, onProcessingStart) 
     if (session.cancelled || session.completed) return;
 
     await startAudioCapture({
-      silenceDurationMs: 700,
+      silenceDurationMs: 800,
       noSpeechTimeoutMs: 4000,
-      maxDurationMs: 7000,
+      maxDurationMs: 5000,
       onSpeechEnd: async () => {
         if (session.cancelled || session.completed) return;
         if (typeof onProcessingStart === "function") {
@@ -340,7 +389,10 @@ export async function stopHybridSpeechCapture() {
   if (!session || session.cancelled || session.completed) return null;
 
   if (activeEngine === "native") {
-    if (typeof session.onProcessingStart === "function") session.onProcessingStart();
+    if (typeof session.onProcessingStart === "function" && !session.processingStarted) {
+      session.processingStarted = true;
+      session.onProcessingStart();
+    }
     // Safety fallback in case Android SpeechRecognizer.stop() neither resolves nor rejects
     setTimeout(() => {
       if (!session.cancelled && !session.completed && typeof session.complete === "function") {
@@ -349,7 +401,9 @@ export async function stopHybridSpeechCapture() {
     }, 2500);
     try {
       const { SpeechRecognition } = await import("@capacitor-community/speech-recognition");
-      await SpeechRecognition.stop();
+      // SpeechRecognition.stop() on Android does not resolve its PluginCall; fire-and-forget
+      // so the pending start() promise resolves via onResults/onError.
+      SpeechRecognition.stop().catch(() => {});
     } catch { /* ignore */ }
     return undefined;
   }
@@ -402,6 +456,7 @@ export function cancelHybridSpeechCapture() {
   activeEngine = null;
 
   if (engine === "native") {
+    cleanupNativeListener();
     import("@capacitor-community/speech-recognition")
       .then(({ SpeechRecognition }) => {
         SpeechRecognition.stop().catch(() => {});
