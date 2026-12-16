@@ -1,26 +1,26 @@
-// src/services/moonshineService.js
+// src/services/whisperTinyService.js
 import { Capacitor } from "@capacitor/core";
 import { voiceAdapter } from "./voiceAdapter.js";
 
-// Client service for on-device Moonshine Speech-to-Text.
+// Client service for on-device Whisper Tiny Speech-to-Text.
 // Captures 16kHz mono PCM audio via Web Audio API and runs transcription in an offline Web Worker.
 
-let moonshineStatus = { state: "idle", progress: null, error: null };
+let whisperTinyStatus = { state: "idle", progress: null, error: null };
 const statusListeners = new Set();
 
-export function isMoonshineReady() {
-  return moonshineStatus.state === "ready";
+export function isWhisperTinyReady() {
+  return whisperTinyStatus.state === "ready";
 }
 
-export function subscribeMoonshineStatus(callback) {
+export function subscribeWhisperTinyStatus(callback) {
   statusListeners.add(callback);
-  callback(moonshineStatus);
+  callback(whisperTinyStatus);
   return () => statusListeners.delete(callback);
 }
 
 function updateStatus(status) {
-  moonshineStatus = { ...moonshineStatus, ...status };
-  statusListeners.forEach((listener) => listener(moonshineStatus));
+  whisperTinyStatus = { ...whisperTinyStatus, ...status };
+  statusListeners.forEach((listener) => listener(whisperTinyStatus));
 }
 
 // ---------------------------------------------------------------------------
@@ -31,7 +31,7 @@ const pendingRequests = new Map();
 
 function getWorker() {
   if (worker) return worker;
-  worker = new Worker(new URL("../workers/moonshineWorker.js", import.meta.url), {
+  worker = new Worker(new URL("../workers/whisperTinyWorker.js", import.meta.url), {
     type: "module",
   });
 
@@ -57,7 +57,7 @@ function getWorker() {
   };
 
   const handleError = (event) => {
-    const error = new Error(event.message || "Moonshine worker crashed.");
+    const error = new Error(event.message || "Whisper Tiny worker crashed.");
     updateStatus({ state: "error", progress: null, error: error.message });
     for (const req of pendingRequests.values()) req.reject(error);
     pendingRequests.clear();
@@ -70,21 +70,21 @@ function getWorker() {
   return worker;
 }
 
-let moonshineWarmupPromise = null;
+let whisperTinyWarmupPromise = null;
 
-export function prewarmMoonshine(delay = 0) {
+export function prewarmWhisperTiny(delay = 0) {
   if (typeof window === "undefined") return Promise.resolve(null);
-  if (!moonshineWarmupPromise) {
+  if (!whisperTinyWarmupPromise) {
     updateStatus({ state: "loading", progress: 0, error: null });
-    moonshineWarmupPromise = new Promise((resolve) => setTimeout(resolve, delay))
+    whisperTinyWarmupPromise = new Promise((resolve) => setTimeout(resolve, delay))
       .then(() => runTask("warmup"))
       .catch((error) => {
-        moonshineWarmupPromise = null;
-        console.warn("[Moonshine] Background model pre-warming skipped:", error);
+        whisperTinyWarmupPromise = null;
+        console.warn("[WhisperTiny] Background model pre-warming skipped:", error);
         return null;
       });
   }
-  return moonshineWarmupPromise;
+  return whisperTinyWarmupPromise;
 }
 
 function runTask(type, payload, timeoutMs = 0) {
@@ -167,10 +167,10 @@ function mergeChunks(chunks) {
 /**
  * Removes DC offset, trims leading/trailing silence using 50ms RMS energy windows,
  * rejects pure ambient noise/hum, and gently normalizes quiet microphone speech
- * for Moonshine's raw-waveform frontend.
+ * for Whisper Tiny's raw-waveform frontend.
  * Returns null if the buffer contains only silence/hum or is too short.
  */
-export function preparePcmForMoonshine(pcm16k, minSamples = 16000 * 0.2) {
+export function preparePcmForWhisperTiny(pcm16k, minSamples = 16000 * 0.2) {
   if (!pcm16k || pcm16k.length < minSamples) return null;
 
   // 1. Remove DC offset and find peak amplitude
@@ -301,7 +301,7 @@ export async function startAudioCapture({
           }
         }
       } catch (e) {
-        console.warn("[Moonshine] Native mic permission check:", e);
+        console.warn("[WhisperTiny] Native mic permission check:", e);
       }
     }
 
@@ -322,7 +322,7 @@ export async function startAudioCapture({
         if (!Capacitor.isNativePlatform()) {
           throw gumErr;
         }
-        console.warn("[Moonshine] WebView getUserMedia unavailable, using native VoiceRecorder:", gumErr);
+        console.warn("[WhisperTiny] WebView getUserMedia unavailable, using native VoiceRecorder:", gumErr);
       }
     } else if (!Capacitor.isNativePlatform()) {
       throw new Error("Microphone capture is not supported in this browser.");
@@ -492,7 +492,7 @@ export async function transcribeCurrentAudioSnapshot() {
   const sampleRate = capturedSampleRate || activeAudioContext?.sampleRate || 16000;
   const audioData = mergeChunks(chunksSnapshot);
   const pcm16k = resampleTo16k(audioData, sampleRate);
-  const prepared = preparePcmForMoonshine(pcm16k, 16000 * 0.3);
+  const prepared = preparePcmForWhisperTiny(pcm16k, 16000 * 0.3);
   if (!prepared) return "";
 
   liveSnapshotInFlight = true;
@@ -535,7 +535,7 @@ function cleanupCaptureTimersAndNodes() {
 
 /**
  * Stops recording, merges captured PCM frames into a single Float32Array,
- * and transcribes using the offline Moonshine Web Worker.
+ * and transcribes using the offline Whisper Tiny Web Worker.
  */
 export async function stopAudioCaptureAndTranscribe() {
   if (stopTranscribePromise) {
@@ -558,7 +558,7 @@ export async function stopAudioCaptureAndTranscribe() {
           sampleRate = decoded.sampleRate;
         }
       } catch (err) {
-        console.warn("[Moonshine] Native VoiceRecorder stop/decode failed:", err);
+        console.warn("[WhisperTiny] Native VoiceRecorder stop/decode failed:", err);
         return "";
       }
     } else {
@@ -584,9 +584,9 @@ export async function stopAudioCaptureAndTranscribe() {
       return "";
     }
 
-    // Resample from hardware rate to 16kHz for Moonshine
+    // Resample from hardware rate to 16kHz for Whisper Tiny
     const pcm16k = resampleTo16k(audioData, sampleRate);
-    const prepared = preparePcmForMoonshine(pcm16k, 16000 * 0.2);
+    const prepared = preparePcmForWhisperTiny(pcm16k, 16000 * 0.2);
     if (!prepared) {
       return "";
     }

@@ -1,4 +1,4 @@
-// src/workers/moonshineWorker.js
+// src/workers/whisperTinyWorker.js
 // 100% Offline Speech-to-Text Fallback Worker using Whisper (onnx-community/whisper-tiny.en).
 // Supports both bundled APK local models (/models/...) and Browser Cache API.
 

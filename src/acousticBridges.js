@@ -1,5 +1,5 @@
 // src/acousticBridges.js
-// Acoustic confusion bridge for small on-device STT models (e.g. Moonshine Tiny).
+// Acoustic confusion bridge for small on-device STT models (e.g. Whisper Tiny).
 // Translates common noisy, far-field, and monosyllabic speech-to-text confusions
 // into intentional search concepts.
 

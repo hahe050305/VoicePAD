@@ -1,5 +1,5 @@
 // src/services/modelCache.js
-// Utility to pre‑download and cache model assets for Moonshine (STT) and CLIP (vision).
+// Utility to pre‑download and cache model assets for Whisper Tiny (STT) and CLIP (vision).
 // Uses the standard Cache Storage API matching the exact repository file paths.
 
 /** Helper to fetch a URL and store the response in the named cache. */
@@ -20,18 +20,22 @@ async function cacheUrl(cacheName, url) {
   }
 }
 
-/** Ensure Moonshine model files are cached locally.
- *  onnx-community/moonshine-tiny-ONNX stores quantized encoder and merged decoder models under onnx/.
+/** Ensure Whisper Tiny model files are cached locally.
+ *  onnx-community/whisper-tiny.en stores quantized encoder and merged decoder models under onnx/.
  */
-export async function ensureMoonshineModelCached() {
+export async function ensureWhisperTinyModelCached() {
   if (typeof window === "undefined" || typeof caches === "undefined") return;
-  const CACHE = "moonshine-model";
-  const base = "https://huggingface.co/onnx-community/moonshine-tiny-ONNX/resolve/main";
+  const CACHE = "whisper-tiny-model";
+  const base = "https://huggingface.co/onnx-community/whisper-tiny.en/resolve/main";
   const files = [
     "config.json",
     "generation_config.json",
+    "merges.txt",
+    "normalizer.json",
+    "special_tokens_map.json",
     "tokenizer.json",
     "tokenizer_config.json",
+    "vocab.json",
     "preprocessor_config.json",
     "onnx/encoder_model_quantized.onnx",
     "onnx/decoder_model_merged_quantized.onnx",

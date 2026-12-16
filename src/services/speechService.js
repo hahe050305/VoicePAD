@@ -2,17 +2,17 @@
 // Hybrid Speech-to-Text orchestrator:
 // 1. Mobile (Capacitor Android/iOS): Native OS SpeechRecognizer via @capacitor-community/speech-recognition (headless, popup: false)
 // 2. Web (Desktop/Mobile Browser): Web Speech API (SpeechRecognition / webkitSpeechRecognition)
-// 3. Offline Fallback: On-device Whisper (onnx-community/whisper-tiny.en) via moonshineService
+// 3. Offline Fallback: On-device Whisper (onnx-community/whisper-tiny.en) via whisperTinyService
 
 import { Capacitor } from "@capacitor/core";
 import {
-  prewarmMoonshine,
-  subscribeMoonshineStatus,
+  prewarmWhisperTiny,
+  subscribeWhisperTinyStatus,
   startAudioCapture,
   stopAudioCaptureAndTranscribe,
   cancelAudioCapture,
   sanitizeTranscript,
-} from "./moonshineService.js";
+} from "./whisperTinyService.js";
 
 let speechStatus = { state: "idle", progress: null, error: null };
 const statusListeners = new Set();
@@ -79,19 +79,19 @@ export function prewarmSpeech() {
     // Always track the real Whisper fallback download/cache state so the app
     // never marks offline speech as "ready" before whisper-base.en is cached.
     if (!whisperUnsubscribe) {
-      whisperUnsubscribe = subscribeMoonshineStatus((s) => updateStatus(s));
+      whisperUnsubscribe = subscribeWhisperTinyStatus((s) => updateStatus(s));
     }
 
     if (hasNative || hasWeb) {
       // Delay Whisper warmup slightly when online so CLIP gets startup priority first;
       // when offline, Whisper is the primary engine so start warming immediately.
       const isOffline = typeof navigator !== "undefined" && navigator.onLine === false;
-      await prewarmMoonshine(isOffline ? 0 : 1500);
+      await prewarmWhisperTiny(isOffline ? 0 : 1500);
       return { engine: hasNative ? "native" : "web" };
     }
 
     // Neither native nor Web Speech API is available — warm up on-device Whisper immediately.
-    await prewarmMoonshine(0);
+    await prewarmWhisperTiny(0);
     return { engine: "whisper" };
   })().catch((err) => {
     prewarmPromise = null;
@@ -372,18 +372,18 @@ async function startWhisperFallback(session, complete, fail, onProcessingStart) 
   try {
     activeEngine = "whisper";
     if (!whisperUnsubscribe) {
-      whisperUnsubscribe = subscribeMoonshineStatus((s) => updateStatus(s));
+      whisperUnsubscribe = subscribeWhisperTinyStatus((s) => updateStatus(s));
     }
     // Verify Whisper is ready/cached before starting audio capture when offline,
     // so we never flicker into "Listening..." and fail after recording.
     const isOffline = typeof navigator !== "undefined" && navigator.onLine === false;
     if (isOffline && speechStatus.state !== "ready") {
-      const warmed = await prewarmMoonshine(0);
+      const warmed = await prewarmWhisperTiny(0);
       if (!warmed || speechStatus.state !== "ready") {
         throw new Error("Offline voice model is not cached yet. Connect to the internet briefly to finish setup.");
       }
     } else {
-      void prewarmMoonshine();
+      void prewarmWhisperTiny();
     }
     if (session.cancelled || session.completed) return;
 

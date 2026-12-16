@@ -1,8 +1,8 @@
-// tests/moonshine.test.js
+// tests/whisper-tiny.test.js
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { resampleTo16k, preparePcmForMoonshine, sanitizeTranscript } from "../src/services/moonshineService.js";
+import { resampleTo16k, preparePcmForWhisperTiny, sanitizeTranscript } from "../src/services/whisperTinyService.js";
 
 test("resampleTo16k preserves 16kHz buffer and downsamples 48kHz to 16kHz", () => {
   const input16k = new Float32Array([0.1, -0.2, 0.3]);
@@ -16,16 +16,16 @@ test("resampleTo16k preserves 16kHz buffer and downsamples 48kHz to 16kHz", () =
   assert.equal(resampled.length, 16000);
 });
 
-test("preparePcmForMoonshine rejects pure silence and too-short clips", () => {
+test("preparePcmForWhisperTiny rejects pure silence and too-short clips", () => {
   const silence = new Float32Array(16000);
-  assert.equal(preparePcmForMoonshine(silence), null);
+  assert.equal(preparePcmForWhisperTiny(silence), null);
 
   const tooShort = new Float32Array(1600);
   tooShort.fill(0.5);
-  assert.equal(preparePcmForMoonshine(tooShort), null);
+  assert.equal(preparePcmForWhisperTiny(tooShort), null);
 });
 
-test("preparePcmForMoonshine removes DC offset, trims silence, and boosts quiet speech", () => {
+test("preparePcmForWhisperTiny removes DC offset, trims silence, and boosts quiet speech", () => {
   // 2 seconds total: 0.7s silence (with DC offset), 0.6s quiet speech, 0.7s silence
   const pcm = new Float32Array(32000);
   const dcOffset = 0.05;
@@ -35,7 +35,7 @@ test("preparePcmForMoonshine removes DC offset, trims silence, and boosts quiet 
     pcm[i] = dcOffset + Math.sin((2 * Math.PI * 300 * i) / 16000) * 0.04;
   }
 
-  const prepared = preparePcmForMoonshine(pcm);
+  const prepared = preparePcmForWhisperTiny(pcm);
   assert.ok(prepared instanceof Float32Array, "Should return Float32Array");
   // Should be trimmed shorter than the original 32000 samples (with ~150ms pad on each side)
   assert.ok(prepared.length < 18000, `Expected trimmed length < 18000, got ${prepared.length}`);
@@ -50,12 +50,12 @@ test("preparePcmForMoonshine removes DC offset, trims silence, and boosts quiet 
   assert.ok(peak >= 0.25 && peak <= 0.6, `Expected normalized peak in [0.25, 0.6], got ${peak}`);
 });
 
-test("preparePcmForMoonshine rejects flat low-level ambient hum", () => {
+test("preparePcmForWhisperTiny rejects flat low-level ambient hum", () => {
   const hum = new Float32Array(16000);
   for (let i = 0; i < hum.length; i++) {
     hum[i] = Math.sin((2 * Math.PI * 60 * i) / 16000) * 0.004;
   }
-  assert.equal(preparePcmForMoonshine(hum), null);
+  assert.equal(preparePcmForWhisperTiny(hum), null);
 });
 
 test("sanitizeTranscript strips Whisper artifacts, silence hallucinations, and trailing punctuation", () => {

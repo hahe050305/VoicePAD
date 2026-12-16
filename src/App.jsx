@@ -121,7 +121,7 @@ const [filteredEntries, setFilteredEntries] = useState([]);
   const [isSearching, setIsSearching] = useState(false);
   const [isListening, setIsListening] = useState(false);
   const [isTranscribing, setIsTranscribing] = useState(false);
-  const [moonshineStatus, setMoonshineStatus] = useState({ state: "idle", progress: null, error: null });
+  const [whisperTinyStatus, setWhisperTinyStatus] = useState({ state: "idle", progress: null, error: null });
   const [visionModelStatus, setVisionModelStatus] = useState({ state: "idle", progress: null, error: null });
   // OCR starts as "queued" because it is intentionally delayed 4 s behind
   // CLIP + Voice to allow progressive loading on mobile.
@@ -158,15 +158,15 @@ const [filteredEntries, setFilteredEntries] = useState([]);
 
   const isVisionLoading = visionModelStatus.state === "loading";
   const isOcrLoading = ocrStatus.state === "loading";
-  const isMoonshineLoading = moonshineStatus.state === "loading";
+  const isWhisperTinyLoading = whisperTinyStatus.state === "loading";
   const hasAnyModelError =
     !modelsPreviouslyCached &&
     (visionModelStatus.state === "error" ||
       ocrStatus.state === "error" ||
-      moonshineStatus.state === "error");
+      whisperTinyStatus.state === "error");
   // OCR may still be in its "queued" delay window — treat that as loading too
   // so the status badge and popup reflect the full download in progress.
-  const isAnyModelLoading = !modelsPreviouslyCached && (isVisionLoading || isOcrLoading || isMoonshineLoading || ocrQueued);
+  const isAnyModelLoading = !modelsPreviouslyCached && (isVisionLoading || isOcrLoading || isWhisperTinyLoading || ocrQueued);
   const isDownloadPausedOffline = !modelsPreviouslyCached && !isOnline && isAnyModelLoading;
   // Treat as "ready" once all workers report ready, OR if models were previously
   // cached (they warm up silently from cache — no need to wait for workers).
@@ -174,33 +174,33 @@ const [filteredEntries, setFilteredEntries] = useState([]);
     modelsPreviouslyCached ||
     (visionModelStatus.state === "ready" &&
       ocrStatus.state === "ready" &&
-      moonshineStatus.state === "ready");
+      whisperTinyStatus.state === "ready");
 
   // Automatically retry any failed remote model downloads when connectivity returns
   useEffect(() => {
     if (!isOnline || modelsPreviouslyCached) return;
     if (visionModelStatus.state === "error") void prewarmVisionModel();
-    if (moonshineStatus.state === "error") void prewarmSpeech();
+    if (whisperTinyStatus.state === "error") void prewarmSpeech();
     if (ocrStatus.state === "error") void prewarmOCR();
-  }, [isOnline, modelsPreviouslyCached, visionModelStatus.state, moonshineStatus.state, ocrStatus.state]);
+  }, [isOnline, modelsPreviouslyCached, visionModelStatus.state, whisperTinyStatus.state, ocrStatus.state]);
 
   // Smooth out the raw progress values with rAF lerping so the bars glide
   // between sparse worker events rather than snapping to each reported value.
   // Freeze immediately when offline or errored so bars never keep climbing without internet.
   const rawVisionPct  = (modelsPreviouslyCached || visionModelStatus.state === "ready") ? 100 : Math.max(0, Math.min(100, visionModelStatus.progress ?? 0));
   const rawOcrPct     = (modelsPreviouslyCached || ocrStatus.state         === "ready") ? 100 : Math.max(0, Math.min(100, ocrStatus.progress         ?? 0));
-  const rawVoicePct   = (modelsPreviouslyCached || moonshineStatus.state   === "ready") ? 100 : Math.max(0, Math.min(100, moonshineStatus.progress   ?? 0));
+  const rawVoicePct   = (modelsPreviouslyCached || whisperTinyStatus.state === "ready") ? 100 : Math.max(0, Math.min(100, whisperTinyStatus.progress   ?? 0));
   const freezeRemoteBars = !modelsPreviouslyCached && !isOnline;
   const smoothVisionPct = useSmoothedProgress(rawVisionPct, 0.12, freezeRemoteBars || visionModelStatus.state === "error");
   const smoothOcrPct    = useSmoothedProgress(modelsPreviouslyCached ? 100 : (ocrQueued ? 0 : rawOcrPct), 0.12, ocrStatus.state === "error");
-  const smoothVoicePct  = useSmoothedProgress(rawVoicePct, 0.12, freezeRemoteBars || moonshineStatus.state === "error");
+  const smoothVoicePct  = useSmoothedProgress(rawVoicePct, 0.12, freezeRemoteBars || whisperTinyStatus.state === "error");
 
   // Compute overall progress across models that are actually loading/pending (not already ready),
   // so when only CLIP is downloading on mobile, the header pill matches the CLIP bar 1:1.
   const pendingModelPcts = [
     visionModelStatus.state !== "ready" ? smoothVisionPct : null,
     ocrStatus.state !== "ready" ? (ocrQueued ? 0 : smoothOcrPct) : null,
-    moonshineStatus.state !== "ready" ? smoothVoicePct : null,
+    whisperTinyStatus.state !== "ready" ? smoothVoicePct : null,
   ].filter((v) => v !== null);
   const overallLoadingPct =
     pendingModelPcts.length > 0
@@ -416,7 +416,7 @@ const loadEntries = useCallback(async () => { await seedDemoData();
       .catch((err) => console.error("Failed to load memories:", err));
     const unsubscribeVisionStatus = subscribeVisionModelStatus(setVisionModelStatus);
     const unsubscribeOcrStatus = subscribeOcrStatus(setOcrStatus);
-    const unsubscribeMoonshine = subscribeSpeechStatus(setMoonshineStatus);
+    const unsubscribeWhisperTiny = subscribeSpeechStatus(setWhisperTinyStatus);
 
     // Progressive model loading — avoids saturating the mobile network/memory
     // bus that causes jitter when all three models download simultaneously.
@@ -445,7 +445,7 @@ const loadEntries = useCallback(async () => { await seedDemoData();
       clearTimeout(phase2Timer);
       unsubscribeVisionStatus();
       unsubscribeOcrStatus();
-      unsubscribeMoonshine();
+      unsubscribeWhisperTiny();
     };
   }, [loadEntries]);
 
@@ -1565,7 +1565,7 @@ onClick={() => setOnboardingSlide((prev) => prev + 1)}
           {[
             { key: "clip",  label: "CLIP Vision", status: visionModelStatus, smoothPct: smoothVisionPct, barClass: "bg-indigo-400", trackClass: "bg-indigo-950/80", isRemote: true },
             { key: "ocr",   label: "OCR Text",    status: ocrStatus,         smoothPct: smoothOcrPct,    barClass: "bg-sky-400",    trackClass: "bg-sky-950/80",    isQueued: ocrQueued, isRemote: false },
-            { key: "voice", label: "Voice STT",   status: moonshineStatus,   smoothPct: smoothVoicePct,  barClass: "bg-violet-400", trackClass: "bg-violet-950/80", isRemote: true },
+            { key: "voice", label: "Voice STT",   status: whisperTinyStatus,   smoothPct: smoothVoicePct,  barClass: "bg-violet-400", trackClass: "bg-violet-950/80", isRemote: true },
           ].map(({ key, label, status, smoothPct, barClass, trackClass, isQueued, isRemote }) => {
             const isReady = status.state === "ready" || modelsPreviouslyCached;
             const isError = status.state === "error";
