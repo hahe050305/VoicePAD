@@ -35,13 +35,35 @@ export function getWebSpeechConstructor() {
   return window.SpeechRecognition || window.webkitSpeechRecognition || null;
 }
 
+let cachedSpeechRecognition = null;
+let cachedNativeAvailable = null;
+let cachedNativePermissionGranted = false;
+
+async function getNativeSpeechRecognition() {
+  if (cachedSpeechRecognition) return cachedSpeechRecognition;
+  const { SpeechRecognition } = await import("@capacitor-community/speech-recognition");
+  cachedSpeechRecognition = SpeechRecognition;
+  return cachedSpeechRecognition;
+}
+
 async function isNativeSpeechAvailable() {
   if (!Capacitor.isNativePlatform()) return false;
+  if (cachedNativeAvailable !== null) return cachedNativeAvailable;
   try {
-    const { SpeechRecognition } = await import("@capacitor-community/speech-recognition");
+    const SpeechRecognition = await getNativeSpeechRecognition();
     const { available } = await SpeechRecognition.available();
-    return Boolean(available);
+    cachedNativeAvailable = Boolean(available);
+    if (cachedNativeAvailable) {
+      try {
+        const perm = await SpeechRecognition.checkPermissions();
+        cachedNativePermissionGranted = perm?.speechRecognition === "granted";
+      } catch {
+        cachedNativePermissionGranted = false;
+      }
+    }
+    return cachedNativeAvailable;
   } catch {
+    cachedNativeAvailable = false;
     return false;
   }
 }
@@ -192,40 +214,49 @@ export async function startHybridSpeechCapture({
   // 1. Native Mobile (Capacitor Android/iOS)
   if (Capacitor.isNativePlatform()) {
     try {
-      const { SpeechRecognition } = await import("@capacitor-community/speech-recognition");
-      const { available } = await SpeechRecognition.available();
-      if (available) {
-        let perm = await SpeechRecognition.checkPermissions();
-        let promptedPermission = false;
-        if (perm.speechRecognition !== "granted") {
-          promptedPermission = true;
-          perm = await SpeechRecognition.requestPermissions();
-        }
-        if (perm.speechRecognition !== "granted") {
-          throw new Error("Microphone speech permission was denied.");
-        }
-        if (promptedPermission) {
-          // Brief pause so the Android permission dialog finishes dismissing before recording starts
-          await new Promise((resolve) => setTimeout(resolve, 350));
+      const SpeechRecognition = await getNativeSpeechRecognition();
+      if (cachedNativeAvailable === null) {
+        const { available } = await SpeechRecognition.available();
+        cachedNativeAvailable = Boolean(available);
+      }
+      if (cachedNativeAvailable) {
+        if (!cachedNativePermissionGranted) {
+          let perm = await SpeechRecognition.checkPermissions();
+          let promptedPermission = false;
+          if (perm.speechRecognition !== "granted") {
+            promptedPermission = true;
+            perm = await SpeechRecognition.requestPermissions();
+          }
+          if (perm.speechRecognition !== "granted") {
+            throw new Error("Microphone speech permission was denied.");
+          }
+          cachedNativePermissionGranted = true;
+          if (promptedPermission) {
+            // Brief pause so the Android permission dialog finishes dismissing before recording starts
+            await new Promise((resolve) => setTimeout(resolve, 350));
+          }
         }
         if (session.cancelled) return;
 
         activeEngine = "native";
         cleanupNativeListener();
-        try {
-          activeNativeListener = await SpeechRecognition.addListener("listeningState", (state) => {
-            if (session.cancelled || session.completed) return;
-            if (state?.status === "stopped") {
-              triggerProcessingStart();
+        // Register listener without blocking SpeechRecognition.start() so the native
+        // recognizer binds immediately when the user taps the mic orb.
+        SpeechRecognition.addListener("listeningState", (state) => {
+          if (session.cancelled || session.completed) return;
+          if (state?.status === "stopped") {
+            triggerProcessingStart();
+          }
+        })
+          .then((listener) => {
+            if (session.cancelled || session.completed) {
+              listener?.remove?.().catch(() => {});
+            } else {
+              activeNativeListener = listener;
             }
-          });
-        } catch {
-          // Listener registration is optional; start() promise still resolves/rejects.
-        }
-        if (session.cancelled) {
-          cleanupNativeListener();
-          return;
-        }
+          })
+          .catch(() => {});
+
         if (typeof onListeningStart === "function") onListeningStart();
         // popup: false binds directly to Android's default RecognitionService (Google Speech
         // Service on GMS devices) without showing the system voice sheet popup, so VoicePad's
@@ -249,6 +280,7 @@ export async function startHybridSpeechCapture({
           .catch((err) => {
             if (session.cancelled || session.completed) return;
             if (isNativePermissionError(err)) {
+              cachedNativePermissionGranted = false;
               fail(err);
             } else if (isNativeNoSpeechOrCancelError(err)) {
               complete([]);
@@ -263,6 +295,7 @@ export async function startHybridSpeechCapture({
       }
     } catch (err) {
       if (isNativePermissionError(err)) {
+        cachedNativePermissionGranted = false;
         fail(err);
         return;
       }
