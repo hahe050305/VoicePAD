@@ -22,3 +22,7 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Native whisper.cpp source & bundled binary models
+android/app/src/main/cpp/whisper.cpp/
+android/app/src/main/assets/models/

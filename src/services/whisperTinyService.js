@@ -1,6 +1,19 @@
 // src/services/whisperTinyService.js
-import { Capacitor } from "@capacitor/core";
+import { Capacitor, registerPlugin } from "@capacitor/core";
 import { voiceAdapter } from "./voiceAdapter.js";
+
+const OfflineWhisper =
+  Capacitor.isNativePlatform() && Capacitor.getPlatform() === "android"
+    ? registerPlugin("OfflineWhisper")
+    : null;
+
+export function hasNativeOfflineWhisper() {
+  return Boolean(OfflineWhisper);
+}
+
+export function getNativeOfflineWhisperPlugin() {
+  return OfflineWhisper;
+}
 
 // Client service for on-device Whisper Tiny Speech-to-Text.
 // Captures 16kHz mono PCM audio via Web Audio API and runs transcription in an offline Web Worker.
@@ -77,9 +90,19 @@ export function prewarmWhisperTiny(delay = 0) {
   if (!whisperTinyWarmupPromise) {
     updateStatus({ state: "loading", progress: 0, error: null });
     whisperTinyWarmupPromise = new Promise((resolve) => setTimeout(resolve, delay))
-      .then(() => runTask("warmup"))
+      .then(async () => {
+        if (OfflineWhisper) {
+          const res = await OfflineWhisper.prewarm();
+          updateStatus({ state: "ready", progress: 100, error: null });
+          return res;
+        }
+        return runTask("warmup");
+      })
       .catch((error) => {
         whisperTinyWarmupPromise = null;
+        if (OfflineWhisper) {
+          updateStatus({ state: "error", progress: null, error: error?.message || String(error) });
+        }
         console.warn("[WhisperTiny] Background model pre-warming skipped:", error);
         return null;
       });

@@ -8,6 +8,8 @@ import { Capacitor } from "@capacitor/core";
 import {
   prewarmWhisperTiny,
   subscribeWhisperTinyStatus,
+  hasNativeOfflineWhisper,
+  getNativeOfflineWhisperPlugin,
   startAudioCapture,
   stopAudioCaptureAndTranscribe,
   cancelAudioCapture,
@@ -370,10 +372,65 @@ export async function startHybridSpeechCapture({
 async function startWhisperFallback(session, complete, fail, onProcessingStart) {
   if (session.cancelled || session.completed) return;
   try {
-    activeEngine = "whisper";
     if (!whisperUnsubscribe) {
       whisperUnsubscribe = subscribeWhisperTinyStatus((s) => updateStatus(s));
     }
+
+    // Native Android path: whisper.cpp (ARM64 NEON) + Silero VAD
+    if (hasNativeOfflineWhisper()) {
+      const OfflineWhisper = getNativeOfflineWhisperPlugin();
+      activeEngine = "native-whisper";
+      if (speechStatus.state !== "ready") {
+        await prewarmWhisperTiny(0);
+      }
+      if (session.cancelled || session.completed) return;
+
+      cleanupNativeListener();
+      let startedEmitted = false;
+      OfflineWhisper.addListener("listeningState", (state) => {
+        if (session.cancelled || session.completed) return;
+        if (state?.status === "started" && !startedEmitted) {
+          startedEmitted = true;
+          if (typeof session.onListeningStart === "function") {
+            session.onListeningStart();
+          }
+        } else if (state?.status === "stopped") {
+          if (typeof onProcessingStart === "function") {
+            onProcessingStart();
+          }
+        }
+      })
+        .then((listener) => {
+          if (session.cancelled || session.completed) {
+            listener?.remove?.().catch(() => {});
+          } else {
+            activeNativeListener = listener;
+          }
+        })
+        .catch(() => {});
+
+      if (typeof session.onListeningStart === "function") {
+        startedEmitted = true;
+        session.onListeningStart();
+      }
+
+      OfflineWhisper.startListening()
+        .then((res) => {
+          if (session.cancelled || session.completed) return;
+          if (res?.noSpeech || !res?.text) {
+            complete([]);
+          } else {
+            complete([res.text]);
+          }
+        })
+        .catch((err) => {
+          if (session.cancelled || session.completed) return;
+          fail(err instanceof Error ? err : new Error(String(err || "Offline Whisper failed.")));
+        });
+      return;
+    }
+
+    activeEngine = "whisper";
     // Verify Whisper is ready/cached before starting audio capture when offline,
     // so we never flicker into "Listening..." and fail after recording.
     const isOffline = typeof navigator !== "undefined" && navigator.onLine === false;
@@ -461,6 +518,23 @@ export async function stopHybridSpeechCapture() {
     return undefined;
   }
 
+  if (activeEngine === "native-whisper") {
+    if (typeof session.onProcessingStart === "function" && !session.processingStarted) {
+      session.processingStarted = true;
+      session.onProcessingStart();
+    }
+    setTimeout(() => {
+      if (!session.cancelled && !session.completed && typeof session.complete === "function") {
+        session.complete([]);
+      }
+    }, 4500);
+    try {
+      const OfflineWhisper = getNativeOfflineWhisperPlugin();
+      OfflineWhisper?.stopListening().catch(() => {});
+    } catch { /* ignore */ }
+    return undefined;
+  }
+
   if (activeEngine === "whisper") {
     if (typeof session.onProcessingStart === "function") session.onProcessingStart();
     try {
@@ -508,6 +582,12 @@ export function cancelHybridSpeechCapture() {
       activeWebRecognition.abort();
     } catch { /* ignore */ }
     activeWebRecognition = null;
+  } else if (engine === "native-whisper") {
+    cleanupNativeListener();
+    try {
+      const OfflineWhisper = getNativeOfflineWhisperPlugin();
+      OfflineWhisper?.cancel().catch(() => {});
+    } catch { /* ignore */ }
   } else if (engine === "whisper") {
     cancelAudioCapture();
   }
