@@ -91,6 +91,12 @@ function useSmoothedProgress(target, speed = 0.07, paused = false) {
     }
     if (paused) return undefined;
 
+    if (target >= 100) {
+      displayRef.current = 100;
+      setDisplay(100);
+      return undefined;
+    }
+
     function tick() {
       const diff = target - displayRef.current;
       if (Math.abs(diff) < 0.3) {
@@ -164,10 +170,6 @@ const [filteredEntries, setFilteredEntries] = useState([]);
     (visionModelStatus.state === "error" ||
       ocrStatus.state === "error" ||
       whisperTinyStatus.state === "error");
-  // OCR may still be in its "queued" delay window — treat that as loading too
-  // so the status badge and popup reflect the full download in progress.
-  const isAnyModelLoading = !modelsPreviouslyCached && (isVisionLoading || isOcrLoading || isWhisperTinyLoading || ocrQueued);
-  const isDownloadPausedOffline = !modelsPreviouslyCached && !isOnline && isAnyModelLoading;
   // Treat as "ready" once all workers report ready, OR if models were previously
   // cached (they warm up silently from cache — no need to wait for workers).
   const allModelsReady =
@@ -175,6 +177,13 @@ const [filteredEntries, setFilteredEntries] = useState([]);
     (visionModelStatus.state === "ready" &&
       ocrStatus.state === "ready" &&
       whisperTinyStatus.state === "ready");
+  // OCR may still be in its "queued" delay window — treat that as loading too
+  // so the status badge and popup reflect the full download in progress.
+  const isAnyModelLoading =
+    !modelsPreviouslyCached &&
+    !allModelsReady &&
+    (isVisionLoading || isOcrLoading || isWhisperTinyLoading || ocrQueued);
+  const isDownloadPausedOffline = !modelsPreviouslyCached && !isOnline && isAnyModelLoading;
 
   // Automatically retry any failed remote model downloads when connectivity returns
   useEffect(() => {
@@ -219,21 +228,17 @@ const [filteredEntries, setFilteredEntries] = useState([]);
   }, [allModelsReady, modelsPreviouslyCached]);
 
   useEffect(() => {
-    if (
-      prevLoadingRef.current &&
-      !isAnyModelLoading &&
-      allModelsReady &&
-      !hasAnyModelError
-    ) {
+    if (allModelsReady && !hasAnyModelError && !prevLoadingRef.current) {
+      prevLoadingRef.current = true;
       setShowAiReadyBadge(true);
       const timer = setTimeout(() => setShowAiReadyBadge(false), 3500);
       return () => clearTimeout(timer);
     }
     if (!allModelsReady || hasAnyModelError) {
+      prevLoadingRef.current = false;
       setShowAiReadyBadge(false);
     }
-    prevLoadingRef.current = isAnyModelLoading;
-  }, [isAnyModelLoading, allModelsReady, hasAnyModelError]);
+  }, [allModelsReady, hasAnyModelError]);
 
   // In-card editing state
   const [editingId, setEditingId] = useState(null);
