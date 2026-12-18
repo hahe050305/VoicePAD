@@ -260,11 +260,19 @@ const [filteredEntries, setFilteredEntries] = useState([]);
 // Ephemeral Quick Anchor Toast (triggered right upon photo snap)
   const [quickAnchorToast, setQuickAnchorToast] = useState(null);
 
-// Zoom modal state — entry selected by clicking a card
+  // Zoom modal state — entry selected by clicking a card
   const [selectedEntry, setSelectedEntry] = useState(null);
   const [selectedImage, setSelectedImage] = useState(null);
   const [ocrExpandedId, setOcrExpandedId] = useState(null);
   const [revealedOcrIds, setRevealedOcrIds] = useState(() => new Set());
+
+  // Web live camera viewfinder modal state
+  const [isWebCameraOpen, setIsWebCameraOpen] = useState(false);
+  const [webCameraFacingMode, setWebCameraFacingMode] = useState("environment");
+  const [webCameraError, setWebCameraError] = useState("");
+  const [webCameraReady, setWebCameraReady] = useState(false);
+  const webCameraVideoRef = useRef(null);
+  const webCameraStreamRef = useRef(null);
 
   const toggleOcrRevealed = useCallback((id, e) => {
     if (e) e.stopPropagation();
@@ -1046,38 +1054,47 @@ const extractTagsFromText = (text) => { if (!text || !text.trim()) return ["#ima
     if (!rawFiles || rawFiles.length === 0) return;
 
     try {
-      const newEntries = await Promise.all(
-        rawFiles.map(async (file, i) => {
-          const id = createId();
-          // Create a blob URL immediately; decode and compact the thumbnail in
-          // the background so a large camera image never holds up the feed.
-          const thumbUrl = getImageThumbnailUrl(id, file);
-          return {
-            id,
-            type: "image",
-            imageBlob: file,
-            thumbnailBlob: file,
-            thumbnailUrl: thumbUrl,
-            label: "",
-            ocr: "",
-            isPureImage: true,
-            tags: ["#image", "#photo"],
-            timestamp: Date.now() + i,
-          };
-        })
-      );
+      const now = Date.now();
+      const newEntries = rawFiles.map((file, i) => {
+        const id = createId();
+        // Create a blob URL immediately so the card renders on the very next frame;
+        // DB write, off-thread resize, CLIP, and OCR follow in the background.
+        const thumbUrl = getImageThumbnailUrl(id, file);
+        return {
+          id,
+          type: "image",
+          imageBlob: file,
+          thumbnailBlob: null,
+          thumbnailUrl: thumbUrl,
+          label: "",
+          ocr: "",
+          isPureImage: true,
+          tags: ["#image", "#photo"],
+          timestamp: now + i,
+        };
+      });
       newEntries.forEach((entry) => thumbnailJobsRef.current.add(entry.id));
 
-      await db.images.bulkAdd(newEntries);
-      const updated = await refreshCache();
-      const sorted = [...updated].sort((a, b) => b.timestamp - a.timestamp);
-      setAllEntries(sorted);
-      setFilteredEntries(sorted.slice(0, 20));
+      // Render immediately on UI without waiting for IndexedDB or full-DB refreshCache()
+      const uiEntries = newEntries.map(({ imageBlob: _img, thumbnailBlob: _thumb, ...meta }) => meta);
+      const prependSorted = [...uiEntries].sort((a, b) => b.timestamp - a.timestamp);
+      setAllEntries((prev) => [...prependSorted, ...prev]);
+      if (!query.trim()) {
+        setFilteredEntries((prev) => [...prependSorted, ...prev].slice(0, 20));
+      }
 
-      // Run OCR & CLIP Vector Embedding silently in background with staged pacing
+      // Run DB persistence, off-thread image prep, CLIP & OCR silently in background
       const processingTask = (async () => {
-        // Yield briefly so the UI renders the new card and image instantly
-        await new Promise((resolve) => setTimeout(resolve, 30));
+        // Yield a frame so the UI paints the snapped photo before background I/O starts
+        await new Promise((resolve) => {
+          if (typeof requestAnimationFrame === "function") {
+            requestAnimationFrame(() => resolve());
+          } else {
+            setTimeout(resolve, 0);
+          }
+        });
+
+        await db.images.bulkAdd(newEntries);
 
         for (let i = 0; i < newEntries.length; i++) {
           const entry = newEntries[i];
@@ -1300,11 +1317,109 @@ const extractTagsFromText = (text) => { if (!text || !text.trim()) return ["#ima
     await processAndStoreImages(rawFiles);
   };
 
+  const stopWebCameraStream = useCallback(() => {
+    if (webCameraStreamRef.current) {
+      webCameraStreamRef.current.getTracks().forEach((track) => {
+        try {
+          track.stop();
+        } catch {
+          // Ignore track stop errors during teardown
+        }
+      });
+      webCameraStreamRef.current = null;
+    }
+    if (webCameraVideoRef.current) {
+      webCameraVideoRef.current.srcObject = null;
+    }
+    setWebCameraReady(false);
+  }, []);
+
+  const closeWebCamera = useCallback(() => {
+    stopWebCameraStream();
+    setIsWebCameraOpen(false);
+    setWebCameraError("");
+  }, [stopWebCameraStream]);
+
+  const startWebCamera = useCallback(
+    async (facingMode = "environment") => {
+      if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+        return false;
+      }
+      stopWebCameraStream();
+      setWebCameraError("");
+      setWebCameraReady(false);
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: { ideal: facingMode },
+            width: { ideal: 1600 },
+            height: { ideal: 1200 },
+          },
+          audio: false,
+        });
+        webCameraStreamRef.current = stream;
+        if (webCameraVideoRef.current) {
+          webCameraVideoRef.current.srcObject = stream;
+          await webCameraVideoRef.current.play().catch(() => {});
+        }
+        setWebCameraReady(true);
+        return true;
+      } catch (err) {
+        console.warn("[Camera] Live web camera unavailable:", err);
+        setWebCameraError(err?.message || "Camera access unavailable");
+        stopWebCameraStream();
+        return false;
+      }
+    },
+    [stopWebCameraStream]
+  );
+
+  useEffect(() => {
+    return () => {
+      stopWebCameraStream();
+    };
+  }, [stopWebCameraStream]);
+
+  const handleFlipWebCamera = async () => {
+    const nextFacing = webCameraFacingMode === "environment" ? "user" : "environment";
+    setWebCameraFacingMode(nextFacing);
+    await startWebCamera(nextFacing);
+  };
+
+  const handleSnapWebCamera = async () => {
+    const video = webCameraVideoRef.current;
+    if (!video || !video.videoWidth || !video.videoHeight) return;
+    const maxDim = 1600;
+    const scale = Math.min(1, maxDim / Math.max(video.videoWidth, video.videoHeight));
+    const width = Math.max(1, Math.round(video.videoWidth * scale));
+    const height = Math.max(1, Math.round(video.videoHeight * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+    ctx.drawImage(video, 0, 0, width, height);
+    const blob = await new Promise((resolve) =>
+      canvas.toBlob((b) => resolve(b), "image/jpeg", 0.88)
+    );
+    closeWebCamera();
+    if (blob) {
+      await processAndStoreImages([blob]);
+    }
+  };
+
   const handleTakePhotoClick = async () => {
     if (Capacitor.isNativePlatform()) {
       const blob = await capturePhotoNativeOrWeb(cameraInputRef);
       if (blob) {
         await processAndStoreImages([blob]);
+      }
+    } else if (typeof navigator !== "undefined" && navigator.mediaDevices?.getUserMedia) {
+      setIsWebCameraOpen(true);
+      const started = await startWebCamera(webCameraFacingMode);
+      if (!started) {
+        closeWebCamera();
+        cameraInputRef.current?.click();
       }
     } else {
       cameraInputRef.current?.click();
@@ -2514,6 +2629,66 @@ return (
           </div>
         )}
       </div>
+      {isWebCameraOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Live camera viewfinder"
+          className="fixed inset-0 z-[95] bg-black/95 backdrop-blur-md flex flex-col items-center justify-between p-4 sm:p-6"
+        >
+          <div className="w-full max-w-lg flex items-center justify-between text-slate-200">
+            <span className="text-xs font-semibold tracking-wide uppercase text-slate-300">
+              Camera
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleFlipWebCamera}
+                className="px-3 py-1.5 rounded-full text-xs font-medium bg-white/10 hover:bg-white/20 text-white transition active:scale-95"
+              >
+                Flip
+              </button>
+              <button
+                type="button"
+                onClick={closeWebCamera}
+                className="px-3 py-1.5 rounded-full text-xs font-medium bg-white/10 hover:bg-white/20 text-white transition active:scale-95"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+
+          <div className="relative w-full max-w-lg flex-1 my-4 rounded-2xl overflow-hidden bg-slate-950 border border-white/10 flex items-center justify-center">
+            <video
+              ref={webCameraVideoRef}
+              autoPlay
+              playsInline
+              muted
+              className="w-full h-full object-contain"
+            />
+            {!webCameraReady && !webCameraError && (
+              <span className="absolute text-xs text-slate-400">Starting camera...</span>
+            )}
+            {webCameraError && (
+              <span className="absolute text-xs text-rose-400 px-4 text-center">
+                {webCameraError}
+              </span>
+            )}
+          </div>
+
+          <div className="pb-2 flex items-center justify-center">
+            <button
+              type="button"
+              disabled={!webCameraReady}
+              onClick={handleSnapWebCamera}
+              aria-label="Snap photo"
+              className="w-16 h-16 rounded-full border-4 border-white/90 bg-white/20 hover:bg-white/30 disabled:opacity-40 flex items-center justify-center transition active:scale-90 shadow-xl"
+            >
+              <span className="w-12 h-12 rounded-full bg-white block" />
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 })()}
@@ -2689,6 +2864,66 @@ onClick={() => setOnboardingSlide((prev) => prev + 1)}
               >
                 <span>Get Started</span>
 <span className="text-base">🚀</span> </button> )} 
+          </div>
+        </div>
+      )}
+      {isWebCameraOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Live camera viewfinder"
+          className="fixed inset-0 z-[95] bg-black/95 backdrop-blur-md flex flex-col items-center justify-between p-4 sm:p-6"
+        >
+          <div className="w-full max-w-lg flex items-center justify-between text-slate-200">
+            <span className="text-xs font-semibold tracking-wide uppercase text-slate-300">
+              Camera
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleFlipWebCamera}
+                className="px-3 py-1.5 rounded-full text-xs font-medium bg-white/10 hover:bg-white/20 text-white transition active:scale-95"
+              >
+                Flip
+              </button>
+              <button
+                type="button"
+                onClick={closeWebCamera}
+                className="px-3 py-1.5 rounded-full text-xs font-medium bg-white/10 hover:bg-white/20 text-white transition active:scale-95"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+
+          <div className="relative w-full max-w-lg flex-1 my-4 rounded-2xl overflow-hidden bg-slate-950 border border-white/10 flex items-center justify-center">
+            <video
+              ref={webCameraVideoRef}
+              autoPlay
+              playsInline
+              muted
+              className="w-full h-full object-contain"
+            />
+            {!webCameraReady && !webCameraError && (
+              <span className="absolute text-xs text-slate-400">Starting camera...</span>
+            )}
+            {webCameraError && (
+              <span className="absolute text-xs text-rose-400 px-4 text-center">
+                {webCameraError}
+              </span>
+            )}
+          </div>
+
+          <div className="pb-2 flex items-center justify-center">
+            <button
+              type="button"
+              disabled={!webCameraReady}
+              onClick={handleSnapWebCamera}
+              aria-label="Snap photo"
+              className="w-16 h-16 rounded-full border-4 border-white/90 bg-white/20 hover:bg-white/30 disabled:opacity-40 flex items-center justify-center transition active:scale-90 shadow-xl"
+            >
+              <span className="w-12 h-12 rounded-full bg-white block" />
+            </button>
           </div>
         </div>
       )}

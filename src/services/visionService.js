@@ -63,7 +63,50 @@ export function detectPlateRegion() {
   return Promise.resolve(null);
 }
 
+let imagePrepWorker = null;
+let imagePrepRequestId = 0;
+const imagePrepRequests = new Map();
+
+function runImagePrepInWorker(imageSource, includeThumbnail) {
+  if (typeof Worker === "undefined" || typeof OffscreenCanvas === "undefined") {
+    return Promise.reject(new Error("Offscreen image prep worker unsupported"));
+  }
+  if (!imagePrepWorker) {
+    imagePrepWorker = new Worker(new URL("../workers/imagePrepWorker.js", import.meta.url), {
+      type: "module",
+    });
+    imagePrepWorker.onmessage = ({ data }) => {
+      const req = imagePrepRequests.get(data.id);
+      if (!req) return;
+      imagePrepRequests.delete(data.id);
+      if (data.error) req.reject(new Error(data.error));
+      else req.resolve(data.result);
+    };
+    const failAll = (event) => {
+      const error = new Error(event?.message || "Image prep worker failed.");
+      for (const req of imagePrepRequests.values()) req.reject(error);
+      imagePrepRequests.clear();
+      imagePrepWorker?.terminate();
+      imagePrepWorker = null;
+    };
+    imagePrepWorker.onerror = failAll;
+    imagePrepWorker.onmessageerror = failAll;
+  }
+
+  return new Promise((resolve, reject) => {
+    const id = ++imagePrepRequestId;
+    imagePrepRequests.set(id, { resolve, reject });
+    imagePrepWorker.postMessage({ id, imageSource, includeThumbnail });
+  });
+}
+
 export async function prepareImageForStorage(imageSource, { includeThumbnail = true } = {}) {
+  try {
+    return await runImagePrepInWorker(imageSource, includeThumbnail);
+  } catch {
+    // Fallback to main-thread canvas path if worker/OffscreenCanvas is unavailable
+  }
+
   try {
     const blob = imageSource instanceof Blob ? imageSource : await (await fetch(imageSource)).blob();
     const bitmap = await createImageBitmap(blob);
