@@ -23,7 +23,7 @@ function updateVisionModelStatus(status) {
 let visionWarmupPromise = null;
 
 export function prewarmVisionModel(delay = 0) {
-  if (typeof window === "undefined") return;
+  if (typeof window === "undefined") return Promise.resolve(null);
   if (!visionWarmupPromise) {
     visionWarmupPromise = new Promise((resolve) => setTimeout(resolve, delay))
       .then(() => runVisionTask("warmup", null))

@@ -188,9 +188,14 @@ const [filteredEntries, setFilteredEntries] = useState([]);
   // Automatically retry any failed remote model downloads when connectivity returns
   useEffect(() => {
     if (!isOnline || modelsPreviouslyCached) return;
-    if (visionModelStatus.state === "error") void prewarmVisionModel();
+    if (visionModelStatus.state === "error") {
+      void Promise.resolve(prewarmVisionModel()).finally(() => {
+        setOcrQueued(false);
+        void prewarmOCR();
+      });
+    }
     if (whisperTinyStatus.state === "error") void prewarmSpeech();
-    if (ocrStatus.state === "error") void prewarmOCR();
+    if (ocrStatus.state === "error" && visionModelStatus.state === "ready") void prewarmOCR();
   }, [isOnline, modelsPreviouslyCached, visionModelStatus.state, whisperTinyStatus.state, ocrStatus.state]);
 
   // Smooth out the raw progress values with rAF lerping so the bars glide
@@ -423,31 +428,26 @@ const loadEntries = useCallback(async () => { await seedDemoData();
     const unsubscribeOcrStatus = subscribeOcrStatus(setOcrStatus);
     const unsubscribeWhisperTiny = subscribeSpeechStatus(setWhisperTinyStatus);
 
-    // Progressive model loading — avoids saturating the mobile network/memory
-    // bus that causes jitter when all three models download simultaneously.
-    //
-    // Phase 1 (after first paint): CLIP Vision + Voice — these gate the two
-    //   primary user interactions (camera & mic) so they load first.
-    // Phase 2 (4 s later): OCR — useful but not needed until the user opens a
-    //   captured image, so we give the first two models a head-start.
+    // Progressive model loading — pre-warm CLIP (Xenova) first, then start OCR
+    // (Google ML Kit / Tesseract) after CLIP warmup settles so OCR never races
+    // ahead of visual tagging.
     //
     // Both phases are deferred via setTimeout(0) so the prewarm calls are
     // enqueued after the current render/paint cycle, keeping the main thread
     // free for scrolling, taps, and other UI interactions during download.
+    let cancelled = false;
     const phase1Timer = setTimeout(() => {
-      void prewarmVisionModel();
       void prewarmSpeech();
+      void Promise.resolve(prewarmVisionModel()).finally(() => {
+        if (cancelled) return;
+        setOcrQueued(false);
+        void prewarmOCR();
+      });
     }, 0);
 
-    const ocrDelayMs = Capacitor.isNativePlatform() || modelsPreviouslyCached ? 0 : 4000;
-    const phase2Timer = setTimeout(() => {
-      setOcrQueued(false);
-      void prewarmOCR();
-    }, ocrDelayMs);
-
     return () => {
+      cancelled = true;
       clearTimeout(phase1Timer);
-      clearTimeout(phase2Timer);
       unsubscribeVisionStatus();
       unsubscribeOcrStatus();
       unsubscribeWhisperTiny();
@@ -1175,10 +1175,47 @@ const extractTagsFromText = (text) => { if (!text || !text.trim()) return ["#ima
                 console.warn("[Vision] Image optimization skipped:", optimizationError);
               });
 
-            // 2. Run OCR immediately when _nativePath is present (zero-copy ML Kit),
-            // or after storagePrepTask produces optimizedBlob when _nativePath is absent.
-            // Update the card and predictive UI right away without waiting for CLIP.
+            // 2. Run CLIP embedding first (ensuring CLIP is warmed up before OCR runs)
+            const runClipEnrichment = async () => {
+              try {
+                await storagePrepTask;
+                const imageForClip = generatedThumbnail || file;
+                const embedResult = await embedImage(imageForClip);
+                const embedding = Array.isArray(embedResult)
+                  ? embedResult
+                  : embedResult?.embedding;
+                const visualTags = Array.isArray(embedResult?.visualTags)
+                  ? embedResult.visualTags
+                  : [];
+
+                const patch = {};
+                if (embedding && Array.isArray(embedding)) {
+                  patch.embedding = embedding;
+                }
+                if (visualTags.length > 0) {
+                  patch.tags = visualTags;
+                }
+                if (Object.keys(patch).length > 0) {
+                  await syncCard(patch);
+                }
+              } catch (embedErr) {
+                console.warn("[Vision] CLIP embedding pass failed:", embedErr);
+              }
+            };
+
+            const clipTask = (async () => {
+              if (!isVisionModelReady()) {
+                await prewarmVisionModel(0);
+              }
+              if (isVisionModelReady()) {
+                await runClipEnrichment();
+              }
+            })();
+
+            // 3. Run OCR after CLIP finishes so pure images already have visual tags
+            // before confidence / predictive popup state is evaluated.
             const ocrTask = (async () => {
+              await clipTask;
               try {
                 let ocrInput = file;
                 if (!file?._nativePath) {
@@ -1207,65 +1244,19 @@ const extractTagsFromText = (text) => { if (!text || !text.trim()) return ["#ima
                   "#photo",
                 ])).filter(isValidTag);
 
-                // Update the UI card and predictive/quick-anchor state as soon as OCR is ready
+                // Update the UI card once OCR is ready
                 await syncCard({
                   ocr: currentOcrText,
                   isPureImage: !currentPlate && structuredIds.length === 0 && (currentOcrText.length === 0 || isPureImageText(currentOcrText)),
                   tags: ocrTags.length > 0 ? ocrTags : ["#photo"],
                 });
-                await updateConfidenceUi();
               } catch (ocrErr) {
                 console.warn("[Vision] OCR detection pass failed:", ocrErr);
               }
             })();
 
-            // 3. Run CLIP embedding in parallel (waits for thumbnail, never blocks OCR UI)
-            const runClipEnrichment = async () => {
-              try {
-                await storagePrepTask;
-                const imageForClip = generatedThumbnail || file;
-                const embedResult = await embedImage(imageForClip);
-                const embedding = Array.isArray(embedResult)
-                  ? embedResult
-                  : embedResult?.embedding;
-                const visualTags = Array.isArray(embedResult?.visualTags)
-                  ? embedResult.visualTags
-                  : [];
-
-                const patch = {};
-                if (embedding && Array.isArray(embedding)) {
-                  patch.embedding = embedding;
-                }
-                if (visualTags.length > 0) {
-                  patch.tags = visualTags;
-                }
-                if (Object.keys(patch).length > 0) {
-                  await syncCard(patch);
-                }
-                await updateConfidenceUi();
-              } catch (embedErr) {
-                console.warn("[Vision] CLIP embedding pass failed:", embedErr);
-              }
-            };
-
-            const clipTask = (async () => {
-              if (!isVisionModelReady()) {
-                // Defer CLIP enrichment until background warmup finishes so photo save never stalls
-                const warmup = prewarmVisionModel(0);
-                if (warmup && typeof warmup.then === "function") {
-                  void warmup.then((res) => {
-                    if (res && isVisionModelReady()) {
-                      return runClipEnrichment();
-                    }
-                    return undefined;
-                  });
-                }
-                return;
-              }
-              await runClipEnrichment();
-            })();
-
-            await Promise.all([storagePrepTask, ocrTask, clipTask]);
+            await Promise.all([storagePrepTask, clipTask, ocrTask]);
+            await updateConfidenceUi();
           } catch (err) {
             console.error("[Vision] Image processing failed:", err);
           } finally {
