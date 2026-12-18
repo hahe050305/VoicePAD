@@ -1614,7 +1614,7 @@ onClick={() => setOnboardingSlide((prev) => prev + 1)}
           ? "bg-amber-500/10 border-amber-500/25 text-amber-300"
           : isAnyModelLoading
             ? "bg-indigo-500/15 border-indigo-500/30 text-indigo-300"
-            : showAiReadyBadge && allModelsReady
+            : allModelsReady
               ? "bg-emerald-500/10 border-emerald-500/20 text-emerald-300"
               : "bg-white/[0.04] hover:bg-white/[0.08] border-white/[0.08] text-slate-300"
       }`}
@@ -1639,7 +1639,7 @@ onClick={() => setOnboardingSlide((prev) => prev + 1)}
             ? `AI Models ${overallLoadingPct}%`
             : hasAnyModelError
               ? "AI Offline"
-              : showAiReadyBadge && allModelsReady
+              : allModelsReady
                 ? "On-Device AI Active"
                 : "AI Models"}
       </span>
