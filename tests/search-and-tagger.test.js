@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { deriveTags } from "../src/tagger.js";
-import { normalizeQuery, filterBestOrSimilarMatches, resolveVoiceIntent } from "../src/search.js";
+import { normalizeQuery, filterBestOrSimilarMatches, resolveVoiceIntent, scoreEntry } from "../src/search.js";
 import { doubleMetaphone, phoneticSimilarity } from "../src/phonetic.js";
 import { applyAcousticBridges } from "../src/acousticBridges.js";
 
@@ -200,6 +200,43 @@ test("normalizeQuery preserves plural CLIP tag forms and maps selfie to person",
 
   const plantTokens = normalizeQuery("plant");
   assert.ok(plantTokens.includes("plant"));
+});
+
+test("scoreEntry does not match 'car' to a motorcycle or ID card", () => {
+  const motorcycleEntry = {
+    id: "moto-1",
+    type: "image",
+    label: "",
+    ocr: "TN 59 AX 2332",
+    tags: ["#motorcycle", "#vehicle", "#licenseplate", "#photo"],
+  };
+  const carEntry = {
+    id: "car-1",
+    type: "image",
+    label: "",
+    ocr: "KA 01 AB 1234",
+    tags: ["#car", "#vehicle", "#licenseplate", "#photo"],
+  };
+  const idCardEntry = {
+    id: "id-1",
+    type: "image",
+    label: "PAN card",
+    ocr: "Permanent Account Number card",
+    tags: ["#idcard", "#document", "#photo"],
+  };
+
+  const carTokens = normalizeQuery("car");
+  assert.equal(scoreEntry(motorcycleEntry, carTokens), 0, "Searching 'car' must NOT match a #motorcycle image");
+  assert.equal(scoreEntry(idCardEntry, carTokens), 0, "Searching 'car' must NOT match 'card' via substring");
+  assert.ok(scoreEntry(carEntry, carTokens) > 0, "Searching 'car' MUST match a #car image");
+
+  const bikeTokens = normalizeQuery("bike");
+  assert.ok(scoreEntry(motorcycleEntry, bikeTokens) > 0, "Searching 'bike' MUST match a #motorcycle image");
+  assert.equal(scoreEntry(carEntry, bikeTokens), 0, "Searching 'bike' must NOT match a #car image");
+
+  const vehicleTokens = normalizeQuery("vehicle");
+  assert.ok(scoreEntry(motorcycleEntry, vehicleTokens) > 0, "Searching 'vehicle' MUST match a #motorcycle image");
+  assert.ok(scoreEntry(carEntry, vehicleTokens) > 0, "Searching 'vehicle' MUST match a #car image");
 });
 
 

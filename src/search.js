@@ -26,6 +26,62 @@ const STOP_WORDS = new Set([
   "keep", "kept", "take", "taken", "add", "added",
 ]);
 
+const SPECIFIC_VEHICLE_GROUPS = {
+  car: "car",
+  automobile: "car",
+  suv: "car",
+  fourwheeler: "car",
+  bike: "twowheeler",
+  motorcycle: "twowheeler",
+  scooter: "twowheeler",
+  scooty: "twowheeler",
+  moped: "twowheeler",
+  twowheeler: "twowheeler",
+  bicycle: "bicycle",
+  cycle: "bicycle",
+  truck: "truck",
+  bus: "bus",
+  van: "van",
+};
+
+const VEHICLE_GROUP_TAGS = {
+  car: new Set(["#car", "#automobile", "#suv", "#fourwheeler"]),
+  twowheeler: new Set(["#bike", "#motorcycle", "#scooter", "#scooty", "#moped", "#twowheeler"]),
+  bicycle: new Set(["#bicycle", "#cycle"]),
+  truck: new Set(["#truck"]),
+  bus: new Set(["#bus"]),
+  van: new Set(["#van"]),
+};
+
+const ALL_SPECIFIC_VEHICLE_TAGS = new Set(
+  Object.values(VEHICLE_GROUP_TAGS).flatMap((set) => Array.from(set))
+);
+
+function getVehicleConflict(queryTerms, entryTags, fullText) {
+  const requestedGroups = new Set();
+  for (const term of queryTerms) {
+    const group = SPECIFIC_VEHICLE_GROUPS[term];
+    if (group) requestedGroups.add(group);
+  }
+  if (requestedGroups.size === 0) return false;
+
+  // If the entry has explicit text/tags matching a requested vehicle group, no conflict.
+  for (const group of requestedGroups) {
+    const groupTags = VEHICLE_GROUP_TAGS[group];
+    if (Array.from(groupTags).some((t) => entryTags.has(t))) return false;
+    const words = Array.from(groupTags).map((t) => t.slice(1));
+    if (words.some((w) => new RegExp(`\\b${w}s?\\b`, "i").test(fullText))) return false;
+  }
+
+  // Otherwise, if the entry is explicitly tagged with a DIFFERENT specific vehicle group, it conflicts.
+  for (const tag of entryTags) {
+    if (ALL_SPECIFIC_VEHICLE_TAGS.has(tag)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 const CATEGORY_TAGS = new Set([
   "#vehicle", "#document", "#contact", "#travel", "#bill", "#health", "#finance",
   "#shopping", "#security", "#reminder", "#photo", "#image", "#picture",
@@ -210,12 +266,12 @@ export function getCorpusVocabulary(entries = cachedEntries) {
 
 function fuzzyWordMatch(queryWord, candidateWord) {
   if (queryWord === candidateWord) return 2;
-  if (queryWord.length >= 3 && candidateWord.includes(queryWord)) return 1.5;
-  if (candidateWord.length >= 3 && queryWord.includes(candidateWord)) return 1.5;
+  if (queryWord.length >= 4 && candidateWord.includes(queryWord)) return 1.5;
+  if (candidateWord.length >= 4 && queryWord.includes(candidateWord)) return 1.5;
 
   const maxLen = Math.max(queryWord.length, candidateWord.length);
   const minLen = Math.min(queryWord.length, candidateWord.length);
-  if (minLen >= 3) {
+  if (minLen >= 4) {
     const limit = maxLen >= 7 ? 2 : 1;
     if (editDistanceAtMost(queryWord, candidateWord, limit) <= limit) return 1;
 
@@ -443,7 +499,7 @@ export function getCachedEntries() {
 /**
  * Scores an entry against query tokens with Priority Boosting for real images on visual queries.
  */
-function scoreEntry(entry, tokens) {
+export function scoreEntry(entry, tokens) {
   let score = 0;
   const matchedTerms = new Set();
   const queryTerms = tokens.filter((token) => !token.startsWith("#"));
@@ -478,13 +534,19 @@ function scoreEntry(entry, tokens) {
     effectiveTags.add("#picture");
   }
 
-  // Detect visual/entity query intent (e.g. numberplate, bike, car, plate)
-  const isPlateOrVehicleQuery = queryTerms.some((term) =>
-    ["numberplate", "plate", "license", "registration", "vehicle", "bike", "car", "scooty"].includes(term)
+  // Reject cross-vehicle mismatches (e.g., searching "car" against a "#motorcycle" image)
+  if (getVehicleConflict(queryTerms, effectiveTags, fullText)) {
+    return 0;
+  }
+
+  // Detect generic plate/vehicle intent (excludes specific vehicle types so "car" won't boost a motorcycle)
+  const isGenericPlateOrVehicleQuery = queryTerms.some((term) =>
+    ["numberplate", "plate", "license", "registration", "vehicle"].includes(term)
   );
 
   for (const term of queryTerms) {
     const variants = TERM_SYNONYMS[term] || [term];
+    const isSpecificVehicleTerm = Boolean(SPECIFIC_VEHICLE_GROUPS[term]);
 
     const labelScore = Math.max(...variants.map(v => wordMatch(wordsIn(v)[0] || v, labelWords)), 0);
     const textScore = Math.max(...variants.map(v => wordMatch(wordsIn(v)[0] || v, mainWords)), 0);
@@ -497,10 +559,12 @@ function scoreEntry(entry, tokens) {
       score += textScore >= 2 ? 50 : 35;
     }
 
+    const mappedAlias = aliasMap[term];
     const tagsToCheck = new Set([
       `#${term}`,
       `#label_${term}`,
-      ...(aliasMap[term] ? [aliasMap[term]] : []),
+      // Do not widen a specific vehicle search (e.g. "car") to the generic parent tag "#vehicle"
+      ...(mappedAlias && !(isSpecificVehicleTerm && mappedAlias === "#vehicle") ? [mappedAlias] : []),
       ...variants.map((variant) => `#${variant.replace(/\s+/g, "_")}`),
     ]);
     for (const tag of tagsToCheck) {
@@ -510,7 +574,7 @@ function scoreEntry(entry, tokens) {
       break;
     }
 
-    if (term.length >= 3 && compactText.includes(term)) {
+    if (term.length >= 4 && compactText.includes(term)) {
       matchedTerms.add(term);
       score += 45;
     }
@@ -547,9 +611,9 @@ function scoreEntry(entry, tokens) {
     }
   }
 
-  // KEY BOOST: If the user searches for a plate/vehicle and this is a vehicle image with a plate,
-  // BOOST IT OVER PLAIN TEXT NOTES (+150 points) so it always ranks #1!
-  if (entry.type === "image" && isPlateOrVehicleQuery) {
+  // KEY BOOST: If the user searches for a generic plate/vehicle query (or already matched a specific vehicle),
+  // boost vehicle images with a plate over plain text notes so they rank #1.
+  if (entry.type === "image" && isGenericPlateOrVehicleQuery) {
     const hasPlate = effectiveTags.has("#vehicle") || /vehicle plate|br01|dl\d|mh\d/i.test(fullText);
     if (hasPlate) {
       score += 150;
@@ -610,8 +674,14 @@ export async function rankedSearch(rawQuery, options = {}) {
       : b.entry.timestamp - a.entry.timestamp;
 
   let sliceStartedAt = performance.now();
+  const queryTermsForConflict = tokens.filter((t) => !t.startsWith("#"));
   for (let index = 0; index < cachedEntries.length; index++) {
     const entry = cachedEntries[index];
+    const entryTags = new Set(entry.tags || []);
+    const entryFullText = `${entry.label || ""} ${entry.type === "text" ? entry.content || "" : entry.ocr || ""}`.toLowerCase();
+    if (getVehicleConflict(queryTermsForConflict, entryTags, entryFullText)) {
+      continue;
+    }
     let score = tokens.length > 0 ? scoreEntry(entry, tokens) : 0;
 
     // Vector Similarity Scoring (CLIP Open-World Match)

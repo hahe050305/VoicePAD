@@ -382,6 +382,7 @@ getImageSource(selectedEntry.id)
   const audioAnalyserRef = useRef(null);
   const fileInputRef = useRef(null);
   const searchDebounceRef = useRef(null);
+  const searchRequestIdRef = useRef(0);
   const imageProcessingQueueRef = useRef(Promise.resolve());
   const thumbnailJobsRef = useRef(new Set());
 
@@ -693,6 +694,7 @@ return rms > 0.012;
 
 // ── Live feed filtering for manual text search (Instant zero-wait + non-blocking refinement)
 const handleLiveFilter = useCallback( (q) => { if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+      const reqId = ++searchRequestIdRef.current;
       if (!q || !q.trim()) {
         setIsSearching(false);
         setSearchMode("all");
@@ -708,7 +710,8 @@ setIsSearching(false);
 
 // 2. Non-blocking vector re-ranking if model is ready
 searchDebounceRef.current = setTimeout(async () => { try { const ranked = await rankedSearch(q);
-          if (ranked && ranked.length > 0) {
+          if (reqId !== searchRequestIdRef.current) return;
+          if (Array.isArray(ranked)) {
             setFilteredEntries(ranked.slice(0, 20));
           }
         } catch (err) {
@@ -729,18 +732,18 @@ searchDebounceRef.current = setTimeout(async () => { try { const ranked = await 
     if (e) e.preventDefault();
     if (!query.trim()) return;
     if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current);
+    const reqId = ++searchRequestIdRef.current;
     setSearchMode("text");
 
 // Immediate instant results
 const instantHits = lexicalSearch(query);
-if (instantHits.length > 0) {
-  setFilteredEntries(instantHits.slice(0, 20));
-}
+setFilteredEntries(instantHits.slice(0, 20));
 setIsSearching(false);
 
     try {
       const ranked = await rankedSearch(query);
-      if (ranked && ranked.length > 0) {
+      if (reqId !== searchRequestIdRef.current) return;
+      if (Array.isArray(ranked)) {
         setFilteredEntries(ranked.slice(0, 20));
       }
     } catch (err) {

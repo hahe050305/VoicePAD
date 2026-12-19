@@ -377,11 +377,15 @@ function extractVisualTags(imageEmbedding, candidateEmbeddings, threshold = 0.19
   }
 
   // Cross-category semantic disambiguation:
-  // 1. If photo is primarily of a person, don't label as a paper document or receipt
+  // 1. If photo is primarily of a person, don't label as a paper document, receipt, or webcam screen/tech
   if (tags.has("#person")) {
     tags.delete("#document");
     tags.delete("#receipt");
     tags.delete("#bill");
+    if (scored[0].tags.includes("#person") && !tags.has("#laptop") && !tags.has("#phone") && !tags.has("#keyboard")) {
+      tags.delete("#screen");
+      tags.delete("#tech");
+    }
   }
 
   // 2. If photo is a brand logo or vector graphic, don't label as a receipt or document or vehicle
