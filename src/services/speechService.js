@@ -119,6 +119,22 @@ let activeEngine = null; // "native" | "web" | "whisper" | null
 let activeWebRecognition = null;
 let activeNativeListener = null;
 let activeSession = null;
+let activeStopTimeout = null;
+
+function clearActiveStopTimeout() {
+  if (activeStopTimeout) {
+    clearTimeout(activeStopTimeout);
+    activeStopTimeout = null;
+  }
+}
+
+function detachWebRecognition(recognition) {
+  if (!recognition) return;
+  recognition.onresult = null;
+  recognition.onerror = null;
+  recognition.onend = null;
+  recognition.onstart = null;
+}
 
 function cleanupNativeListener() {
   const listener = activeNativeListener;
@@ -183,9 +199,15 @@ export async function startHybridSpeechCapture({
   const complete = (rawMatches) => {
     if (session.cancelled || session.completed) return;
     session.completed = true;
+    session.processingStarted = true;
+    clearActiveStopTimeout();
     activeEngine = null;
+    detachWebRecognition(activeWebRecognition);
     activeWebRecognition = null;
     cleanupNativeListener();
+    if (activeSession === session) {
+      activeSession = null;
+    }
     const matches = sanitizeMatches(rawMatches);
     if (typeof onResult === "function") {
       onResult(matches);
@@ -196,9 +218,15 @@ export async function startHybridSpeechCapture({
   const fail = (err) => {
     if (session.cancelled || session.completed) return;
     session.completed = true;
+    session.processingStarted = true;
+    clearActiveStopTimeout();
     activeEngine = null;
+    detachWebRecognition(activeWebRecognition);
     activeWebRecognition = null;
     cleanupNativeListener();
+    if (activeSession === session) {
+      activeSession = null;
+    }
     if (typeof onError === "function") {
       onError(err);
     }
@@ -209,7 +237,7 @@ export async function startHybridSpeechCapture({
   // 0. When offline, start on-device Whisper upfront from t=0 so we never lose
   // the user's speech waiting for a cloud-dependent recognizer to fail.
   if (isOffline) {
-    await startWhisperFallback(session, complete, fail, onProcessingStart);
+    await startWhisperFallback(session, complete, fail, triggerProcessingStart);
     return;
   }
 
@@ -319,7 +347,8 @@ export async function startHybridSpeechCapture({
       activeWebRecognition = recognition;
 
       recognition.onresult = (event) => {
-        if (typeof onProcessingStart === "function") onProcessingStart();
+        if (session.cancelled || session.completed) return;
+        triggerProcessingStart();
         const resultList = event.results?.[0];
         const matches = [];
         if (resultList) {
@@ -333,14 +362,16 @@ export async function startHybridSpeechCapture({
       };
 
       recognition.onerror = (event) => {
+        if (session.cancelled || session.completed) return;
         const code = event?.error;
         if (code === "no-speech" || code === "aborted") {
           complete([]);
         } else if (code === "network" || code === "service-not-allowed" || code === "audio-capture") {
           console.warn("[Speech] Web Speech error, falling back to on-device Whisper:", code);
+          detachWebRecognition(recognition);
           activeEngine = null;
           activeWebRecognition = null;
-          void startWhisperFallback(session, complete, fail, onProcessingStart);
+          void startWhisperFallback(session, complete, fail, triggerProcessingStart);
         } else {
           fail(new Error(`Web Speech error: ${code || "unknown"}`));
         }
@@ -366,7 +397,7 @@ export async function startHybridSpeechCapture({
   }
 
   // 3. Offline On-Device Whisper Fallback
-  await startWhisperFallback(session, complete, fail, onProcessingStart);
+  await startWhisperFallback(session, complete, fail, triggerProcessingStart);
 }
 
 async function startWhisperFallback(session, complete, fail, onProcessingStart) {
@@ -506,8 +537,13 @@ export async function stopHybridSpeechCapture() {
   }
 
   if (activeEngine === "web" && activeWebRecognition) {
-    if (typeof session.onProcessingStart === "function") session.onProcessingStart();
-    setTimeout(() => {
+    if (typeof session.onProcessingStart === "function" && !session.processingStarted) {
+      session.processingStarted = true;
+      session.onProcessingStart();
+    }
+    clearActiveStopTimeout();
+    activeStopTimeout = setTimeout(() => {
+      activeStopTimeout = null;
       if (!session.cancelled && !session.completed && typeof session.complete === "function") {
         session.complete([]);
       }
@@ -561,6 +597,7 @@ export async function stopHybridSpeechCapture() {
  * Immediately aborts any active speech capture without emitting results.
  */
 export function cancelHybridSpeechCapture() {
+  clearActiveStopTimeout();
   if (activeSession) {
     activeSession.cancelled = true;
     activeSession = null;
@@ -578,10 +615,12 @@ export function cancelHybridSpeechCapture() {
       })
       .catch(() => {});
   } else if (engine === "web" && activeWebRecognition) {
-    try {
-      activeWebRecognition.abort();
-    } catch { /* ignore */ }
+    const rec = activeWebRecognition;
     activeWebRecognition = null;
+    detachWebRecognition(rec);
+    try {
+      rec.abort();
+    } catch { /* ignore */ }
   } else if (engine === "native-whisper") {
     cleanupNativeListener();
     try {
