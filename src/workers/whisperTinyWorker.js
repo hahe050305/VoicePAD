@@ -69,12 +69,33 @@ async function getTranscriber() {
         }
       }
 
+      let encoderPct = 0;
+      let decoderPct = 0;
+      let lastPublishedPct = -1;
+
       const progress_callback = (progress) => {
-        if (progress.status === "progress_total" || progress.status === "progress") {
-          postStatus({
-            state: "loading",
-            progress: Math.round(progress.progress ?? 0),
-          });
+        const file = String(progress.file || "");
+        if (progress.status === "progress_total") {
+          const pct = Math.min(99, Math.round(progress.progress ?? 0));
+          if (pct > lastPublishedPct) {
+            lastPublishedPct = pct;
+            postStatus({ state: "loading", progress: pct });
+          }
+          return;
+        }
+        if ((progress.status === "progress" || progress.status === "done") && file.endsWith(".onnx")) {
+          const pct = progress.status === "done" ? 100 : Math.max(0, Math.min(100, Number(progress.progress) || 0));
+          if (file.includes("encoder")) {
+            encoderPct = Math.max(encoderPct, pct);
+          } else {
+            decoderPct = Math.max(decoderPct, pct);
+          }
+          // Weight encoder (~25%) and decoder (~75%) proportionally to their sizes
+          const combined = Math.min(99, Math.round(encoderPct * 0.25 + decoderPct * 0.75));
+          if (combined > lastPublishedPct) {
+            lastPublishedPct = combined;
+            postStatus({ state: "loading", progress: combined });
+          }
         }
       };
 

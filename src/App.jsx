@@ -209,17 +209,16 @@ const [filteredEntries, setFilteredEntries] = useState([]);
   const smoothOcrPct    = useSmoothedProgress(modelsPreviouslyCached ? 100 : (ocrQueued ? 0 : rawOcrPct), 0.12, ocrStatus.state === "error");
   const smoothVoicePct  = useSmoothedProgress(rawVoicePct, 0.12, freezeRemoteBars || whisperTinyStatus.state === "error");
 
-  // Compute overall progress across models that are actually loading/pending (not already ready),
-  // so when only CLIP is downloading on mobile, the header pill matches the CLIP bar 1:1.
-  const pendingModelPcts = [
-    visionModelStatus.state !== "ready" ? smoothVisionPct : null,
-    ocrStatus.state !== "ready" ? (ocrQueued ? 0 : smoothOcrPct) : null,
-    whisperTinyStatus.state !== "ready" ? smoothVoicePct : null,
-  ].filter((v) => v !== null);
-  const overallLoadingPct =
-    pendingModelPcts.length > 0
-      ? Math.round(pendingModelPcts.reduce((a, b) => a + b, 0) / pendingModelPcts.length)
-      : 100;
+  // Compute overall progress across all 3 models so finishing Voice or CLIP
+  // never causes the overall percentage to drop backward, and clamp monotonically.
+  const rawOverallPct = Math.round((smoothVisionPct + (ocrQueued ? 0 : smoothOcrPct) + smoothVoicePct) / 3);
+  const maxOverallPctRef = useRef(0);
+  if (allModelsReady) {
+    maxOverallPctRef.current = 100;
+  } else if (rawOverallPct > maxOverallPctRef.current) {
+    maxOverallPctRef.current = rawOverallPct;
+  }
+  const overallLoadingPct = allModelsReady ? 100 : maxOverallPctRef.current;
 
   useEffect(() => {
     if (allModelsReady && !modelsPreviouslyCached) {

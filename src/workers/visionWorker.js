@@ -110,11 +110,16 @@ async function getClipModels() {
       };
 
       const makeProgressCallback = (setter) => (progress) => {
-        if (progress.status === "progress_total" || progress.status === "progress") {
+        const isWeightsFile = !progress.file || progress.file.endsWith(".onnx");
+        if (progress.status === "progress_total") {
           const pct = Math.max(0, Math.min(100, Number(progress.progress) || 0));
           setter(pct);
           publishCombinedProgress();
-        } else if (progress.status === "done") {
+        } else if (progress.status === "progress" && isWeightsFile) {
+          const pct = Math.max(0, Math.min(100, Number(progress.progress) || 0));
+          setter(pct);
+          publishCombinedProgress();
+        } else if (progress.status === "done" && isWeightsFile) {
           setter(100);
           publishCombinedProgress();
         }
