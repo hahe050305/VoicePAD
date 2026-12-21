@@ -239,4 +239,50 @@ test("scoreEntry does not match 'car' to a motorcycle or ID card", () => {
   assert.ok(scoreEntry(carEntry, vehicleTokens) > 0, "Searching 'vehicle' MUST match a #car image");
 });
 
+test("scoreEntry matches spaced phrases accurately across text, OCR, and compound words", () => {
+  const powerbankNote = {
+    id: "note-pb",
+    type: "text",
+    content: "Anker Powerbank 10000mAh in bag",
+    tags: ["#electronics", "#tech"],
+  };
+  const billNote = {
+    id: "note-bill",
+    type: "text",
+    content: "Electricity bill ₹1200 due Friday",
+    tags: ["#bill"],
+  };
+  const logoImg = {
+    id: "img-dci",
+    type: "image",
+    label: "",
+    ocr: "dci Dot Com Infoway",
+    tags: ["#tech", "#company", "#brand", "#logo", "#photo"],
+  };
+  const plateCompactImg = {
+    id: "img-plate-compact",
+    type: "image",
+    label: "",
+    ocr: "TN59 AX2332",
+    tags: ["#motorcycle", "#vehicle", "#licenseplate", "#photo"],
+  };
+
+  assert.ok(
+    scoreEntry(powerbankNote, normalizeQuery("power bank"), "power bank") > 0,
+    "Spaced 'power bank' should match 'Powerbank'"
+  );
+  assert.ok(
+    scoreEntry(billNote, normalizeQuery("electricity bill"), "electricity bill") > 0,
+    "Spaced 'electricity bill' should match despite acoustic bridge expansion"
+  );
+  assert.ok(
+    scoreEntry(logoImg, normalizeQuery("dot com infoway"), "dot com infoway") > 0,
+    "Spaced 'dot com infoway' should match OCR"
+  );
+  assert.ok(
+    scoreEntry(plateCompactImg, normalizeQuery("tn 59"), "tn 59") > 0,
+    "Spaced 'tn 59' should match compact 'TN59'"
+  );
+});
+
 

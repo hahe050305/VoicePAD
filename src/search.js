@@ -499,11 +499,15 @@ export function getCachedEntries() {
 /**
  * Scores an entry against query tokens with Priority Boosting for real images on visual queries.
  */
-export function scoreEntry(entry, tokens) {
+export function scoreEntry(entry, tokens, rawQuery = "") {
   let score = 0;
   const matchedTerms = new Set();
   const queryTerms = tokens.filter((token) => !token.startsWith("#"));
   const queryTags = tokens.filter((token) => token.startsWith("#"));
+  const coreTerms = rawQuery
+    ? [...new Set(wordsIn(rawQuery).filter((w) => (w.length > 1 || /^\d+$/.test(w)) && !STOP_WORDS.has(w)))]
+    : queryTerms;
+  const coreTermSet = new Set(coreTerms);
   const labelText = (entry.label || "").trim();
   const mainText = (
     entry.type === "text" ? entry.content || "" : entry.ocr || ""
@@ -512,6 +516,7 @@ export function scoreEntry(entry, tokens) {
   const labelWords = new Set(wordsIn(labelText));
   const mainWords = new Set(wordsIn(mainText));
   const allWords = wordsIn(fullText);
+  const normalizedFullText = allWords.join(" ");
   const compactText = allWords.join("");
 
   const isPure =
@@ -548,8 +553,20 @@ export function scoreEntry(entry, tokens) {
     const variants = TERM_SYNONYMS[term] || [term];
     const isSpecificVehicleTerm = Boolean(SPECIFIC_VEHICLE_GROUPS[term]);
 
-    const labelScore = Math.max(...variants.map(v => wordMatch(wordsIn(v)[0] || v, labelWords)), 0);
-    const textScore = Math.max(...variants.map(v => wordMatch(wordsIn(v)[0] || v, mainWords)), 0);
+    const matchVariantWords = (variant, wordSet) => {
+      const vWords = wordsIn(variant);
+      if (vWords.length === 0) return wordMatch(variant, wordSet);
+      let minScore = Infinity;
+      for (const vw of vWords) {
+        const s = wordMatch(vw, wordSet);
+        if (s === 0) return 0;
+        minScore = Math.min(minScore, s);
+      }
+      return minScore === Infinity ? 0 : minScore;
+    };
+
+    const labelScore = Math.max(...variants.map((v) => matchVariantWords(v, labelWords)), 0);
+    const textScore = Math.max(...variants.map((v) => matchVariantWords(v, mainWords)), 0);
 
     if (labelScore > 0) {
       matchedTerms.add(term);
@@ -593,14 +610,19 @@ export function scoreEntry(entry, tokens) {
     }
   }
 
-  const compactQuery = queryTerms.join("");
-  if (queryTerms.length > 1 && compactQuery.length >= 3) {
-    if (compactText.includes(compactQuery)) {
+  const phraseTerms = coreTerms.length > 0 ? coreTerms : queryTerms;
+  const spacedQuery = phraseTerms.join(" ");
+  const compactQuery = phraseTerms.join("");
+  if (phraseTerms.length > 1 && compactQuery.length >= 3) {
+    if (normalizedFullText.includes(spacedQuery)) {
+      score += 65;
+      phraseTerms.forEach((term) => matchedTerms.add(term));
+    } else if (compactText.includes(compactQuery)) {
       score += 50;
-      queryTerms.forEach((term) => matchedTerms.add(term));
-    } else if (editDistanceAtMost(compactQuery, compactText, 1) <= 1) {
+      phraseTerms.forEach((term) => matchedTerms.add(term));
+    } else if (compactQuery.length >= 5 && editDistanceAtMost(compactQuery, compactText, 1) <= 1) {
       score += 35;
-      queryTerms.forEach((term) => matchedTerms.add(term));
+      phraseTerms.forEach((term) => matchedTerms.add(term));
     }
   }
 
@@ -617,12 +639,32 @@ export function scoreEntry(entry, tokens) {
     const hasPlate = effectiveTags.has("#vehicle") || /vehicle plate|br01|dl\d|mh\d/i.test(fullText);
     if (hasPlate) {
       score += 150;
-      queryTerms.forEach((t) => matchedTerms.add(t));
+      phraseTerms.forEach((t) => matchedTerms.add(t));
     }
   }
 
-  const requiredMatches = Math.max(1, Math.ceil(queryTerms.length * 0.5));
-  if (matchedTerms.size < requiredMatches) return 0;
+  // Count matches against the user's core terms when available so acoustic/corpus
+  // expansions never inflate requiredMatches for spaced phrases.
+  const matchedCoreCount = coreTerms.length > 0
+    ? Array.from(matchedTerms).filter((t) => coreTermSet.has(t)).length
+    : matchedTerms.size;
+  const effectiveMatchedCount = Math.max(matchedCoreCount, matchedTerms.size > 0 && coreTerms.length === 0 ? matchedTerms.size : 0);
+  const basisLength = coreTerms.length > 0 ? coreTerms.length : queryTerms.length;
+  const requiredMatches = Math.max(1, Math.ceil(basisLength * 0.5));
+  if (Math.max(effectiveMatchedCount, matchedTerms.size >= requiredMatches && coreTerms.length === 0 ? matchedTerms.size : 0) < requiredMatches && matchedTerms.size === 0) {
+    return 0;
+  }
+  if (coreTerms.length > 0) {
+    // Allow tag/synonym matches to satisfy a query even if the exact core word wasn't in text
+    // (e.g. "number plate" matching #licenseplate), as long as at least one term matched
+    // and for multi-word queries we didn't fall below half of coreTerms.
+    if (matchedTerms.size === 0) return 0;
+    if (coreTerms.length >= 2 && matchedCoreCount < requiredMatches && matchedTerms.size < requiredMatches) {
+      return 0;
+    }
+  } else if (matchedTerms.size < requiredMatches) {
+    return 0;
+  }
   return score;
 }
 
@@ -638,7 +680,7 @@ export function lexicalSearch(rawQuery, options = {}) {
   const rawHits = [];
   for (let i = 0; i < cachedEntries.length; i++) {
     const entry = cachedEntries[i];
-    const score = scoreEntry(entry, tokens);
+    const score = scoreEntry(entry, tokens, rawQuery);
     if (score > 0) {
       rawHits.push({ ...entry, _score: score });
     }
@@ -682,7 +724,7 @@ export async function rankedSearch(rawQuery, options = {}) {
     if (getVehicleConflict(queryTermsForConflict, entryTags, entryFullText)) {
       continue;
     }
-    let score = tokens.length > 0 ? scoreEntry(entry, tokens) : 0;
+    let score = tokens.length > 0 ? scoreEntry(entry, tokens, rawQuery) : 0;
 
     // Vector Similarity Scoring (CLIP Open-World Match)
     if (
