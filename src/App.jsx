@@ -285,12 +285,22 @@ const [filteredEntries, setFilteredEntries] = useState([]);
   }, []);
 
 // Quick First-Time Onboarding Screen state (persisted to avoid annoying repeat visits)
-const [showOnboarding, setShowOnboarding] = useState(() => { try { if (typeof window === "undefined") return true;
+  const [showOnboarding, setShowOnboarding] = useState(() => { try { if (typeof window === "undefined") return true;
       return localStorage.getItem("voicepad_onboarding_seen") !== "true";
     } catch {
       return true;
     }
   });
+  const [splashPhase, setSplashPhase] = useState("visible"); // "visible" | "fading" | "done"
+
+  useEffect(() => {
+    const fadeTimer = setTimeout(() => setSplashPhase("fading"), 850);
+    const doneTimer = setTimeout(() => setSplashPhase("done"), 1200);
+    return () => {
+      clearTimeout(fadeTimer);
+      clearTimeout(doneTimer);
+    };
+  }, []);
 
   const [onboardingSlide, setOnboardingSlide] = useState(0);
   const touchStartXRef = useRef(null);
@@ -1587,6 +1597,37 @@ onClick={() => setOnboardingSlide((prev) => prev + 1)}
   }
 
   return (
+<>
+{splashPhase !== "done" && (
+  <div
+    aria-hidden="true"
+    className={`fixed inset-0 z-[120] bg-[#07090e] flex flex-col items-center justify-center select-none transition-opacity duration-300 ${
+      splashPhase === "fading" ? "opacity-0 pointer-events-none" : "opacity-100"
+    }`}
+  >
+    <div className="relative flex flex-col items-center gap-3.5 vp-splash-enter">
+      {/* Soft ambient aura behind logo */}
+      <div className="absolute -inset-6 rounded-full bg-indigo-500/15 blur-2xl pointer-events-none" />
+      <div className="relative w-20 h-20 rounded-2xl bg-white/[0.04] border border-white/[0.08] p-2.5 shadow-2xl shadow-indigo-950/50 overflow-hidden flex items-center justify-center">
+        <img
+          src="/voicepad-icon.png"
+          alt="VoicePAD"
+          className="w-full h-full object-contain rounded-xl"
+        />
+        {/* Subtle single-pass shimmer sweep */}
+        <div className="pointer-events-none absolute inset-y-0 -left-1/2 w-1/2 bg-gradient-to-r from-transparent via-white/25 to-transparent vp-splash-shimmer" />
+      </div>
+      <div className="flex flex-col items-center gap-0.5">
+        <span className="text-lg font-semibold tracking-tight vp-text-shimmer">
+          VoicePAD
+        </span>
+        <span className="text-[11px] text-slate-400/90 tracking-wide">
+          Instant memory capture
+        </span>
+      </div>
+    </div>
+  </div>
+)}
 <div className="min-h-screen bg-[#07090e] text-slate-100 flex flex-col items-center px-4 py-6 antialiased selection:bg-indigo-500 selection:text-white relative overflow-x-hidden"> {/* Ambient background glows */} <div className="fixed top-[-140px] left-1/2 -translate-x-1/2 w-[520px] h-[360px] bg-gradient-to-b from-indigo-600/20 via-violet-600/10 to-transparent blur-[110px] pointer-events-none rounded-full" /> <div className="fixed bottom-[-120px] right-[-100px] w-[360px] h-[360px] bg-sky-500/10 blur-[130px] pointer-events-none rounded-full" />
 
 {/* Clean Mobile App Header */}
@@ -2931,5 +2972,6 @@ onClick={() => setOnboardingSlide((prev) => prev + 1)}
         </div>
       )}
     </div>
+</>
   );
 }
