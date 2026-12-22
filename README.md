@@ -19,9 +19,8 @@ With people waiting in line behind you, scrolling through thousands of unorganiz
 Speaking is effortless and immediate. Instead of navigating albums or fighting autocorrect, you just tap the mic and say:
 
 > *"Bike plate"* or *"Doctor prescription"*
-multimodal retrieval engine" that searches across visual, audio, and textual information stored & retrive them through natural language.
-By running speech t
-VoicePad's voice engine processes the spoken phrase as you talk and surfaces the exact image is fetched : completely offline, without waiting on cloud connectivity or cellular reception.
+
+VoicePad processes the spoken phrase as you talk and surfaces the exact memory—completely offline, without waiting on cloud connectivity or cellular reception.
 
 ---
 
@@ -56,31 +55,31 @@ Every layer of VoicePad went through deliberate architectural iterations based o
 ```
 ┌────────────────────────────────────────────────────────────────────────┐
 │                                 VoicePad UI                            │
-│                 (React 19 + Tailwind CSS + Lucide Icons)               │
+│              (React 19 + Tailwind CSS + Shimmer Splash + Camera)       │
 └───────────────────▲────────────────────────────────▲───────────────────┘
                     │                                │
        [Spoken Voice Stream]                [Camera / Image Upload]
                     │                                │
     ┌───────────────▼───────────────┐  ┌─────────────▼──────────────────┐
-    │  Moonshine ONNX STT Worker    │  │ OpenCV.js Preprocessing Worker │
-    │  (16kHz PCM Noise-Filtered)   │  │ (Bilateral Filter + Adaptive)  │
-    └───────────────┬───────────────┘  └─────────────┬──────────────────┘
-                    │                                │
-                    │                     ┌──────────┴──────────┐
-                    │                     ▼                     ▼
-                    │             [Android ML Kit]      [Tesseract.js]
-                    │             (Native Capacitor)    (WASM Web Worker)
-                    │                     │                     │
-                    │                     └──────────┬──────────┘
-                    │                                │
+    │   Hybrid Speech Orchestrator  │  │  Image Prep Web Worker         │
+    │   (OS STT / Web Speech API    │  │  (1440px Storage + 400px Thumb)│
+    │    + Offline Whisper Tiny)    │  └─────────────┬──────────────────┘
+    └───────────────┬───────────────┘                │
                     │                  ┌─────────────▼──────────────────┐
                     │                  │  Vision Web Worker (CLIP-ViT)  │
                     │                  │   512-d Dual-Encoder (WASM-q8) │
                     │                  └─────────────┬──────────────────┘
                     │                                │
+                    │                     ┌──────────┴──────────┐
+                    │                     ▼                     ▼
+                    │             [Android ML Kit]      [Tesseract.js]
+                    │             (Native Capacitor)    (WASM + OpenCV)
+                    │                     │                     │
+                    │                     └──────────┬──────────┘
+                    │                                │
 ┌───────────────────▼────────────────────────────────▼───────────────────┐
 │                          Hybrid Ranking Engine                         │
-│   (Lexical BM25 + Alias Token Expansion + Cosine Similarity + Filter)  │
+│ (Acoustic Bridges + Phonetics + Spaced Phrase + Cosine Sim + Filter)   │
 └───────────────────────────────────┬────────────────────────────────────┘
                                     │
                        ┌────────────▼───────────┐
@@ -139,35 +138,24 @@ The journey to making VoicePad truly "see" and connect with voice commands was t
 
 ### Additional Architecture Transitions
 
-#### Application Core & Cross-Platform Wrapper
+#### Application Core, Live Capture & Memory Management
 
-* **The Transition**: Built a native mobile pipeline using **Capacitor 8** with custom platform adapter layers (`cameraAdapter.js`, `storageAdapter.js`, `voiceAdapter.js`). This allowed VoicePad to run on Android with direct hardware access to camera, microphone, and filesystem, while keeping 100% desktop web compatibility.
-
-#### Local Storage & Memory Management
-
-* **Stored notes and base64 strings in `localStorage`**: Quickly hit the 5MB quota limit; base64 strings bloated memory and froze the UI.
-
-* **The Transition**: Migrated to **Dexie.js (IndexedDB)** with binary `Blob` storage and an asynchronous canvas-based thumbnail generation queue (`createImageThumbnail`) to keep the feed scrolling at 60fps.
+* **Capacitor 8 Cross-Platform Pipeline**: Built with custom platform adapter layers (`cameraAdapter.js`, `storageAdapter.js`, `voiceAdapter.js`) for direct Android hardware access, plus an in-app live `getUserMedia` camera viewfinder modal on web.
+* **Dexie.js (IndexedDB) + Off-Thread Image Prep**: Migrated away from `localStorage` base64 strings to binary `Blob` storage. Snapped photos render immediately on the next frame, while `imagePrepWorker.js` generates `1440px` storage blobs and `400px` feed thumbnails off the main thread.
+* **CLIP-First Staged Pipeline & Lean APK (< 100 MB)**:
+  * **Pre-warming & Capture Order**: CLIP (`Xenova/clip-vit-base-patch32`) pre-warms and tags images **before** OCR runs, so pure images without text receive visual tags first and don't trigger false *"What's inside or hidden?"* popups.
+  * **Lean Packaging**: Native Android bundles **ML Kit OCR** and **native Whisper (`ggml-tiny.en-q5_1.bin` + `silero_vad.onnx`)** directly (~80 MB total assets) for zero-delay offline voice and OCR, while CLIP downloads once from CDN on first launch and persists in the WebView Cache API.
 
 #### OCR Architecture: Native Android ML Kit + Tesseract WASM
 
-Heavy Tesseract.js running on the main UI thread freezes the app while processing multiple images at once.
+* **On Native Android**: Google's **ML Kit Text Recognition (`@capacitor-mlkit/text-recognition`)** runs zero-copy on-device.
+* **On Web**: **Tesseract.js** (`tesseractService.js` / `ocrWorker.js`) runs in a dedicated WASM Web Worker with offline `eng.traineddata`.
+* **OpenCV Preprocessing (`@techstark/opencv-js`)**: Bilateral filtering, adaptive thresholding, and perspective correction clean noisy plates and documents before OCR.
 
-* **The Transition**:
+#### Spoken Voice Engine: Hybrid OS STT + Offline Whisper Tiny
 
-  * **On Native Android**: Integrated Google’s **ML Kit Text Recognition (`@capacitor-mlkit/text-recognition`)**, slashing OCR latency.
-
-  * **On Web**: Isolated Tesseract.js in a dedicated Web Worker (`ocrWorker.js`) using WebAssembly.
-
-  * **OpenCV Preprocessing (`@techstark/opencv-js`)**: Added bilateral filtering and adaptive thresholding to clean noise and perspective-warp skewed plates and documents before OCR execution.
-
-#### Spoken Voice Engine: WebSpeech ➔ Moonshine Edge STT
-
-Standard browser WebSpeech API.
-
-* **The Problem**: In public settings near traffic or racing vehicles, low signal-to-noise ratio and laptop fan noise caused phoneme dropouts and inaccurate transcription.
-
-* **The Transition**: Integrated **Useful Sensors Moonshine-Tiny ONNX** running client-side inside an offline Web Worker (`moonshineWorker.js`). Moonshine processes variable-length audio without fixed padding, achieving lower Word Error Rate (WER) than Whisper-Tiny and decoding speech in under **150ms** through a 16kHz hardware noise-gated audio pipeline.
+* **Online**: Uses native Android `SpeechRecognition` (`popup: false`) or browser Web Speech API (`speechService.js`) with guarded session lifecycles.
+* **Offline Fallback**: Automatically switches to on-device **Whisper Tiny**—native `whisper.cpp` (`ggml-tiny.en-q5_1.bin` + Silero VAD) on Android, or `onnx-community/whisper-tiny.en` (q8 WASM) in `whisperTinyWorker.js` on web—paired with **Acoustic Bridges** (`acousticBridges.js`) and **Double Metaphone** phonetic matching (`phonetic.js`).
 
 ---
 
@@ -192,9 +180,11 @@ Standard browser WebSpeech API.
 
   * Updated `tagger.js` and `aliasMap.json` with regexes and bidirectional synonym expansions for `sign ⟷ signature ⟷ autograph ⟷ signed`.
 
-  * Rebuilt visual score scaling: when lexical score is 0, enforce a strict cosine similarity threshold (`0.25`).
+  * Rebuilt visual score scaling: when lexical score is 0, enforce a strict cosine similarity threshold (`0.24`), and disambiguate `#person` selfies from `#screen` / `#tech` false tags.
 
-  * Implemented **`filterBestOrSimilarMatches`**: isolates the single best match when confidence is high, and only shows secondary matches if their scores are within a tight confidence band (`score >= topScore * 0.75`), sorted strictly high-to-low.
+  * Enforced cross-vehicle conflict rejection (so `"car"` never matches `#motorcycle`), raised fuzzy/substring thresholds to 4+ chars (so `"car"` won't match `"PAN card"`), and anchored spaced-phrase scoring on core query terms so multi-word queries (`"power bank"`, `"electricity bill"`, `"tn 59"`) match accurately.
+
+  * Implemented **`filterBestOrSimilarMatches`**: isolates the single best match when confidence is high, and only shows secondary matches if their scores are within a tight confidence band (`score >= topScore * 0.80`), sorted strictly high-to-low.
 
 ### 2. High-Security Registration Plate (HSRP) Font Confusion & Two-Line Plates
 
@@ -243,16 +233,11 @@ The system has been exercised and unit-tested against diverse, unconstrained rea
 | **Receipts & Invoices** | Thermal paper, faded text, total amounts | OCR variant generation extracts prices and dates; CLIP prompts isolate store bills. | Tagged with `#receipt, #bill`. Queries like *"expenses"* or *"bill"* return top match. |
 | **Everyday Physical Objects** | Desk laptops, coffee mugs, water bottles, keys | 512-dimensional CLIP cosine similarity against visual category dictionary. | Instantly auto-tagged (`#coffee, #cup`, `#laptop, #tech`) with zero cloud calls. |
 
-All tagging rules, synonym expansions, and ranking filters are covered by automated unit tests in `tests/search-and-tagger.test.js`:
+All tagging rules, OCR plate parsing, Whisper audio prep, acoustic bridges, spaced-phrase matching, and ranking filters are covered by **40 automated unit tests** across `tests/recognition.test.js`, `tests/search-and-tagger.test.js`, and `tests/whisper-tiny.test.js`:
 
 ```bash
-node --test tests/search-and-tagger.test.js
-# ✔ deriveTags detects sports and temporal reminder tags for cricket match tmrw
-# ✔ deriveTags detects signature tags for sign and signature
-# ✔ normalizeQuery includes synonyms and tag mappings for sign
-# ✔ filterBestOrSimilarMatches returns ONLY the best match when score gap is large
-# ✔ filterBestOrSimilarMatches returns all similar confidence matches ordered high-to-low
-# tests 5 | pass 5 | fail 0
+npm test
+# tests 40 | pass 40 | fail 0
 ```
 
 ---
@@ -316,23 +301,27 @@ npx cap open android
 
 ## 📌 Architecture Notes & Key Files
 
-* [`src/App.jsx`](file:///c:/Projects/VoicePad/src/App.jsx) – Main UI application, voice stream lifecycle, in-card note editing, and debounced live search filters.
+* [`src/App.jsx`](file:///c:/Projects/VoicePad/src/App.jsx) – Main UI, minimal shimmer splash screen, live web camera modal, instant capture pipeline, progressive model status, and stale-guarded search.
 
-* [`src/search.js`](file:///c:/Projects/VoicePad/src/search.js) – Hybrid scoring engine (BM25 token scoring, synonym expansion, CLIP vector cosine similarity, and `filterBestOrSimilarMatches`).
+* [`src/search.js`](file:///c:/Projects/VoicePad/src/search.js) – Hybrid scoring engine (spaced-phrase + compact matching, cross-vehicle conflict guard, corpus biasing, CLIP cosine similarity, and `filterBestOrSimilarMatches`).
 
 * [`src/tagger.js`](file:///c:/Projects/VoicePad/src/tagger.js) – Rule-based semantic auto-tagger detecting sports, signatures, temporal dates, and vehicle metadata.
 
 * [`src/aliasMap.json`](file:///c:/Projects/VoicePad/src/aliasMap.json) – Bidirectional semantic alias mappings bridging synonyms across visual and voice domains.
 
-* [`src/workers/moonshineWorker.js`](file:///c:/Projects/VoicePad/src/workers/moonshineWorker.js) – 100% offline edge Speech-to-Text worker powered by Moonshine (`onnx-community/moonshine-tiny-ONNX`).
+* [`src/acousticBridges.js`](file:///c:/Projects/VoicePad/src/acousticBridges.js) & [`src/phonetic.js`](file:///c:/Projects/VoicePad/src/phonetic.js) – STT confusion bridges and Double Metaphone phonetic matching.
 
-* [`src/services/moonshineService.js`](file:///c:/Projects/VoicePad/src/services/moonshineService.js) – 16kHz Web Audio PCM recorder, hardware noise-suppression, and worker audio bridge.
+* [`src/services/speechService.js`](file:///c:/Projects/VoicePad/src/services/speechService.js) – Hybrid speech orchestrator across Android `SpeechRecognition`, browser Web Speech API, and offline Whisper fallback.
 
-* [`src/workers/visionWorker.js`](file:///c:/Projects/VoicePad/src/workers/visionWorker.js) – Offline Web Worker running `Xenova/clip-vit-base-patch32` for 512-d embeddings.
+* [`src/services/whisperTinyService.js`](file:///c:/Projects/VoicePad/src/services/whisperTinyService.js) & [`src/workers/whisperTinyWorker.js`](file:///c:/Projects/VoicePad/src/workers/whisperTinyWorker.js) – Offline Whisper Tiny STT bridge (native `OfflineWhisper` on Android, `onnx-community/whisper-tiny.en` WASM on web).
+
+* [`src/services/visionService.js`](file:///c:/Projects/VoicePad/src/services/visionService.js) & [`src/workers/visionWorker.js`](file:///c:/Projects/VoicePad/src/workers/visionWorker.js) – Offline Web Worker running `Xenova/clip-vit-base-patch32` for 512-d embeddings and visual tags.
+
+* [`src/workers/imagePrepWorker.js`](file:///c:/Projects/VoicePad/src/workers/imagePrepWorker.js) – Off-thread `OffscreenCanvas` worker for `1440px` storage optimization and `400px` thumbnail generation.
 
 * [`src/services/plateService.js`](file:///c:/Projects/VoicePad/src/services/plateService.js) – HSRP font confusion mapping, two-line plate concatenation, and Indian state code validation.
 
-* [`src/ocr.js`](file:///c:/Projects/VoicePad/src/ocr.js) – Unified OCR router between native Android ML Kit and Tesseract Web Worker.
+* [`src/ocr.js`](file:///c:/Projects/VoicePad/src/ocr.js) – Unified OCR router between native Android ML Kit and Tesseract Web Worker (`tesseractService.js`).
 
 * [`src/db.js`](file:///c:/Projects/VoicePad/src/db.js) – Dexie.js IndexedDB schema and persistent binary image store.
 
