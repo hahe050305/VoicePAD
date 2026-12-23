@@ -287,6 +287,7 @@ export async function startHybridSpeechCapture({
           })
           .catch(() => {});
 
+        const nativeStartAt = Date.now();
         if (typeof onListeningStart === "function") onListeningStart();
         // popup: false binds directly to Android's default RecognitionService (Google Speech
         // Service on GMS devices) without showing the system voice sheet popup, so VoicePad's
@@ -309,10 +310,11 @@ export async function startHybridSpeechCapture({
           })
           .catch((err) => {
             if (session.cancelled || session.completed) return;
+            const elapsedMs = Date.now() - nativeStartAt;
             if (isNativePermissionError(err)) {
               cachedNativePermissionGranted = false;
               fail(err);
-            } else if (isNativeNoSpeechOrCancelError(err)) {
+            } else if (isNativeNoSpeechOrCancelError(err) && elapsedMs >= 450) {
               complete([]);
             } else {
               console.warn("[Speech] Native STT failed, falling back to on-device Whisper:", err);

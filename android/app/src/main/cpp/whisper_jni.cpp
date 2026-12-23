@@ -77,7 +77,7 @@ Java_com_voicepad_app_OfflineWhisperPlugin_transcribeAudio(
     params.print_realtime = false;
     params.print_timestamps = false;
     params.suppress_blank = true;
-    params.suppress_non_speech_tokens = true;
+    params.suppress_nst = true;
     params.max_tokens = 32;
 
     if (whisper_full(ctx, params, pcm.data(), len) != 0) {

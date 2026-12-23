@@ -1,0 +1,1 @@
+- 2026-12-22: Fix CLIP and OCR execution order — updated CLIP/OCR execution flow in `src/App.jsx`.

@@ -152,21 +152,32 @@ const [filteredEntries, setFilteredEntries] = useState([]);
   const prevLoadingRef = useRef(false);
 
   useEffect(() => {
+    const syncOnline = () => setIsOnline(typeof navigator !== "undefined" ? navigator.onLine : true);
     const handleOnline = () => setIsOnline(true);
     const handleOffline = () => setIsOnline(false);
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") syncOnline();
+    };
     window.addEventListener("online", handleOnline);
     window.addEventListener("offline", handleOffline);
+    window.addEventListener("focus", syncOnline);
+    document.addEventListener("visibilitychange", handleVisibility);
     return () => {
       window.removeEventListener("online", handleOnline);
       window.removeEventListener("offline", handleOffline);
+      window.removeEventListener("focus", syncOnline);
+      document.removeEventListener("visibilitychange", handleVisibility);
     };
   }, []);
 
   const isVisionLoading = visionModelStatus.state === "loading";
   const isOcrLoading = ocrStatus.state === "loading";
   const isWhisperTinyLoading = whisperTinyStatus.state === "loading";
+  // While offline, a remote model download error is treated as paused (not a hard error)
+  // so the UI shows "Paused (Offline)" instead of "AI Offline" and auto-resumes online.
   const hasAnyModelError =
     !modelsPreviouslyCached &&
+    isOnline &&
     (visionModelStatus.state === "error" ||
       ocrStatus.state === "error" ||
       whisperTinyStatus.state === "error");
@@ -183,19 +194,36 @@ const [filteredEntries, setFilteredEntries] = useState([]);
     !modelsPreviouslyCached &&
     !allModelsReady &&
     (isVisionLoading || isOcrLoading || isWhisperTinyLoading || ocrQueued);
-  const isDownloadPausedOffline = !modelsPreviouslyCached && !isOnline && isAnyModelLoading;
+  const isDownloadPausedOffline =
+    !modelsPreviouslyCached &&
+    !isOnline &&
+    !allModelsReady;
 
   // Automatically retry any failed remote model downloads when connectivity returns
   useEffect(() => {
     if (!isOnline || modelsPreviouslyCached) return;
-    if (visionModelStatus.state === "error") {
-      void Promise.resolve(prewarmVisionModel()).finally(() => {
-        setOcrQueued(false);
-        void prewarmOCR();
-      });
-    }
-    if (whisperTinyStatus.state === "error") void prewarmSpeech();
-    if (ocrStatus.state === "error" && visionModelStatus.state === "ready") void prewarmOCR();
+    const retryFailed = () => {
+      if (!navigator.onLine) return;
+      if (visionModelStatus.state === "error") {
+        void Promise.resolve(prewarmVisionModel()).finally(() => {
+          setOcrQueued(false);
+          void prewarmOCR();
+        });
+      }
+      if (whisperTinyStatus.state === "error") void prewarmSpeech();
+      if (ocrStatus.state === "error" && visionModelStatus.state === "ready") void prewarmOCR();
+    };
+    retryFailed();
+
+    // Android WebView can fire `online` before the network stack is ready;
+    // retry once after 4s if a model is still in error state while online.
+    const needsRetry =
+      visionModelStatus.state === "error" ||
+      whisperTinyStatus.state === "error" ||
+      (ocrStatus.state === "error" && visionModelStatus.state === "ready");
+    if (!needsRetry) return undefined;
+    const retryTimer = setTimeout(retryFailed, 4000);
+    return () => clearTimeout(retryTimer);
   }, [isOnline, modelsPreviouslyCached, visionModelStatus.state, whisperTinyStatus.state, ocrStatus.state]);
 
   // Smooth out the raw progress values with rAF lerping so the bars glide
@@ -290,14 +318,26 @@ const [filteredEntries, setFilteredEntries] = useState([]);
       return true;
     }
   });
-  const [splashPhase, setSplashPhase] = useState("visible"); // "visible" | "fading" | "done"
+  const [splashPhase, setSplashPhase] = useState(() =>
+    Capacitor.isNativePlatform() ? "done" : "visible"
+  ); // "visible" | "fading" | "done"
 
   useEffect(() => {
-    const fadeTimer = setTimeout(() => setSplashPhase("fading"), 850);
-    const doneTimer = setTimeout(() => setSplashPhase("done"), 1200);
+    if (Capacitor.isNativePlatform()) return undefined;
+    let fadeTimer = null;
+    let doneTimer = null;
+    let cancelled = false;
+    // Wait for first painted frame in WebView before starting the shimmer fade timer
+    const rafId = requestAnimationFrame(() => {
+      if (cancelled) return;
+      fadeTimer = setTimeout(() => setSplashPhase("fading"), 1450);
+      doneTimer = setTimeout(() => setSplashPhase("done"), 1800);
+    });
     return () => {
-      clearTimeout(fadeTimer);
-      clearTimeout(doneTimer);
+      cancelled = true;
+      cancelAnimationFrame(rafId);
+      if (fadeTimer) clearTimeout(fadeTimer);
+      if (doneTimer) clearTimeout(doneTimer);
     };
   }, []);
 
@@ -1469,7 +1509,38 @@ else await db.notes.delete(entry.id);
     new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
 // ── Render ──────────────────────────────────────────────────────────────────
-if (showOnboarding) { return ( <div onTouchStart={handleTouchStart} onTouchEnd={handleTouchEnd} className="fixed inset-0 z-[100] bg-[#07090e] text-slate-100 flex flex-col justify-between p-6 sm:p-8 select-none overflow-hidden"
+const splashOverlay = splashPhase !== "done" ? (
+  <div
+    aria-hidden="true"
+    className={`fixed inset-0 z-[120] bg-[#07090e] flex flex-col items-center justify-center select-none transition-opacity duration-350 ${
+      splashPhase === "fading" ? "opacity-0 pointer-events-none" : "opacity-100"
+    }`}
+  >
+    <div className="relative flex flex-col items-center gap-3.5 vp-splash-enter">
+      {/* Soft ambient aura behind logo */}
+      <div className="absolute -inset-6 rounded-full bg-indigo-500/15 blur-2xl pointer-events-none" />
+      <div className="relative w-20 h-20 rounded-2xl bg-white/[0.04] border border-white/[0.08] p-2.5 shadow-2xl shadow-indigo-950/50 overflow-hidden flex items-center justify-center">
+        <img
+          src="/voicepad-icon.png"
+          alt="VoicePAD"
+          className="w-full h-full object-contain rounded-xl"
+        />
+        {/* Subtle single-pass shimmer sweep */}
+        <div className="pointer-events-none absolute inset-y-0 -left-1/2 w-1/2 bg-gradient-to-r from-transparent via-white/25 to-transparent vp-splash-shimmer" />
+      </div>
+      <div className="flex flex-col items-center gap-0.5">
+        <span className="text-lg font-semibold tracking-tight vp-text-shimmer">
+          VoicePAD
+        </span>
+        <span className="text-[11px] text-slate-400/90 tracking-wide">
+          Instant memory capture
+        </span>
+      </div>
+    </div>
+  </div>
+) : null;
+
+if (showOnboarding) { return ( <> {splashOverlay} <div onTouchStart={handleTouchStart} onTouchEnd={handleTouchEnd} className="fixed inset-0 z-[100] bg-[#07090e] text-slate-100 flex flex-col justify-between p-6 sm:p-8 select-none overflow-hidden"
       >
         {/* Ambient Glow Orbs */}
 <div className="fixed top-[-100px] left-1/2 -translate-x-1/2 w-[520px] h-[360px] bg-indigo-600/20 blur-[130px] pointer-events-none rounded-full" /> <div className="fixed bottom-[-80px] right-[-80px] w-[360px] h-[360px] bg-violet-600/15 blur-[120px] pointer-events-none rounded-full" />
@@ -1592,41 +1663,13 @@ onClick={() => setOnboardingSlide((prev) => prev + 1)}
 <span className="text-base">🚀</span> </button> )} 
         </div>
       </div>
+      </>
     );
   }
 
   return (
 <>
-{splashPhase !== "done" && (
-  <div
-    aria-hidden="true"
-    className={`fixed inset-0 z-[120] bg-[#07090e] flex flex-col items-center justify-center select-none transition-opacity duration-300 ${
-      splashPhase === "fading" ? "opacity-0 pointer-events-none" : "opacity-100"
-    }`}
-  >
-    <div className="relative flex flex-col items-center gap-3.5 vp-splash-enter">
-      {/* Soft ambient aura behind logo */}
-      <div className="absolute -inset-6 rounded-full bg-indigo-500/15 blur-2xl pointer-events-none" />
-      <div className="relative w-20 h-20 rounded-2xl bg-white/[0.04] border border-white/[0.08] p-2.5 shadow-2xl shadow-indigo-950/50 overflow-hidden flex items-center justify-center">
-        <img
-          src="/voicepad-icon.png"
-          alt="VoicePAD"
-          className="w-full h-full object-contain rounded-xl"
-        />
-        {/* Subtle single-pass shimmer sweep */}
-        <div className="pointer-events-none absolute inset-y-0 -left-1/2 w-1/2 bg-gradient-to-r from-transparent via-white/25 to-transparent vp-splash-shimmer" />
-      </div>
-      <div className="flex flex-col items-center gap-0.5">
-        <span className="text-lg font-semibold tracking-tight vp-text-shimmer">
-          VoicePAD
-        </span>
-        <span className="text-[11px] text-slate-400/90 tracking-wide">
-          Instant memory capture
-        </span>
-      </div>
-    </div>
-  </div>
-)}
+{splashOverlay}
 <div className="min-h-screen bg-[#07090e] text-slate-100 flex flex-col items-center px-4 py-6 antialiased selection:bg-indigo-500 selection:text-white relative overflow-x-hidden"> {/* Ambient background glows */} <div className="fixed top-[-140px] left-1/2 -translate-x-1/2 w-[520px] h-[360px] bg-gradient-to-b from-indigo-600/20 via-violet-600/10 to-transparent blur-[110px] pointer-events-none rounded-full" /> <div className="fixed bottom-[-120px] right-[-100px] w-[360px] h-[360px] bg-sky-500/10 blur-[130px] pointer-events-none rounded-full" />
 
 {/* Clean Mobile App Header */}

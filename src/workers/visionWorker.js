@@ -167,8 +167,9 @@ async function getClipModels() {
         [tokenizer, processor, textModel, visionModel] = await loadForDevice("wasm");
       }
 
-      await getCandidateEmbeddings(tokenizer, textModel);
       publishModelStatus({ state: "ready", progress: 100 });
+      // Pre-compute category prompt embeddings in background (cached in IndexedDB)
+      void getCandidateEmbeddings(tokenizer, textModel).catch(() => {});
       return { tokenizer, processor, textModel, visionModel };
     })().catch((error) => {
       clipPromise = null;
