@@ -84,6 +84,7 @@ function getWorker() {
 }
 
 let whisperTinyWarmupPromise = null;
+let nativePrewarmListenerAttached = false;
 
 export function prewarmWhisperTiny(delay = 0) {
   if (typeof window === "undefined") return Promise.resolve(null);
@@ -92,6 +93,15 @@ export function prewarmWhisperTiny(delay = 0) {
     whisperTinyWarmupPromise = new Promise((resolve) => setTimeout(resolve, delay))
       .then(async () => {
         if (OfflineWhisper) {
+          if (!nativePrewarmListenerAttached && typeof OfflineWhisper.addListener === "function") {
+            nativePrewarmListenerAttached = true;
+            void OfflineWhisper.addListener("prewarmProgress", (ev) => {
+              const pct = Number(ev?.progress);
+              if (Number.isFinite(pct) && whisperTinyStatus.state === "loading") {
+                updateStatus({ state: "loading", progress: Math.max(0, Math.min(99, Math.round(pct))), error: null });
+              }
+            }).catch(() => {});
+          }
           const res = await OfflineWhisper.prewarm();
           updateStatus({ state: "ready", progress: 100, error: null });
           return res;

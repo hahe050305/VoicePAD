@@ -140,6 +140,17 @@ const [filteredEntries, setFilteredEntries] = useState([]);
       return false;
     }
   });
+  const [clipPreviouslyCached, setClipPreviouslyCached] = useState(() => {
+    try {
+      return (
+        typeof window !== "undefined" &&
+        (localStorage.getItem("voicepad_clip_cached_v1") === "true" ||
+          localStorage.getItem("voicepad_models_cached_v2") === "true")
+      );
+    } catch {
+      return false;
+    }
+  });
   const [showModelsPopup, setShowModelsPopup] = useState(false);
   const modelsPopupDismissedRef = useRef(false);
   const bestVoiceHitsRef = useRef([]);
@@ -173,19 +184,20 @@ const [filteredEntries, setFilteredEntries] = useState([]);
   const isVisionLoading = visionModelStatus.state === "loading";
   const isOcrLoading = ocrStatus.state === "loading";
   const isWhisperTinyLoading = whisperTinyStatus.state === "loading";
+  const isClipEffectivelyReady = clipPreviouslyCached || visionModelStatus.state === "ready";
   // While offline, a remote model download error is treated as paused (not a hard error)
   // so the UI shows "Paused (Offline)" instead of "AI Offline" and auto-resumes online.
   const hasAnyModelError =
     !modelsPreviouslyCached &&
     isOnline &&
-    (visionModelStatus.state === "error" ||
+    ((!clipPreviouslyCached && visionModelStatus.state === "error") ||
       ocrStatus.state === "error" ||
       whisperTinyStatus.state === "error");
   // Treat as "ready" once all workers report ready, OR if models were previously
   // cached (they warm up silently from cache — no need to wait for workers).
   const allModelsReady =
     modelsPreviouslyCached ||
-    (visionModelStatus.state === "ready" &&
+    (isClipEffectivelyReady &&
       ocrStatus.state === "ready" &&
       whisperTinyStatus.state === "ready");
   // OCR may still be in its "queued" delay window — treat that as loading too
@@ -193,9 +205,10 @@ const [filteredEntries, setFilteredEntries] = useState([]);
   const isAnyModelLoading =
     !modelsPreviouslyCached &&
     !allModelsReady &&
-    (isVisionLoading || isOcrLoading || isWhisperTinyLoading || ocrQueued);
+    ((!clipPreviouslyCached && isVisionLoading) || isOcrLoading || isWhisperTinyLoading || ocrQueued);
   const isDownloadPausedOffline =
     !modelsPreviouslyCached &&
+    !clipPreviouslyCached &&
     !isOnline &&
     !allModelsReady;
 
@@ -229,7 +242,7 @@ const [filteredEntries, setFilteredEntries] = useState([]);
   // Smooth out the raw progress values with rAF lerping so the bars glide
   // between sparse worker events rather than snapping to each reported value.
   // Freeze immediately when offline or errored so bars never keep climbing without internet.
-  const rawVisionPct  = (modelsPreviouslyCached || visionModelStatus.state === "ready") ? 100 : Math.max(0, Math.min(100, visionModelStatus.progress ?? 0));
+  const rawVisionPct  = (modelsPreviouslyCached || isClipEffectivelyReady) ? 100 : Math.max(0, Math.min(100, visionModelStatus.progress ?? 0));
   const rawOcrPct     = (modelsPreviouslyCached || ocrStatus.state         === "ready") ? 100 : Math.max(0, Math.min(100, ocrStatus.progress         ?? 0));
   const rawVoicePct   = (modelsPreviouslyCached || whisperTinyStatus.state === "ready") ? 100 : Math.max(0, Math.min(100, whisperTinyStatus.progress   ?? 0));
   const freezeRemoteBars = !modelsPreviouslyCached && !isOnline;
@@ -247,6 +260,15 @@ const [filteredEntries, setFilteredEntries] = useState([]);
     maxOverallPctRef.current = rawOverallPct;
   }
   const overallLoadingPct = allModelsReady ? 100 : maxOverallPctRef.current;
+
+  useEffect(() => {
+    if (visionModelStatus.state === "ready" && !clipPreviouslyCached) {
+      setClipPreviouslyCached(true);
+      try {
+        localStorage.setItem("voicepad_clip_cached_v1", "true");
+      } catch { /* ignore storage errors */ }
+    }
+  }, [visionModelStatus.state, clipPreviouslyCached]);
 
   useEffect(() => {
     if (allModelsReady && !modelsPreviouslyCached) {
@@ -677,6 +699,8 @@ return rms > 0.012;
     } else {
       const sessionId = ++voiceSessionIdRef.current;
       listeningRef.current = true;
+      setIsListening(true);
+      setSearchMode("voice");
       bestVoiceHitsRef.current = [];
       setVoiceTranscript("");
       setVoiceError("");

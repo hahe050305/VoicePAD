@@ -48,16 +48,30 @@ async function getNativeSpeechRecognition() {
   return cachedSpeechRecognition;
 }
 
+async function withTimeout(promise, ms, fallbackValue) {
+  let timer = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve(fallbackValue), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 async function isNativeSpeechAvailable() {
   if (!Capacitor.isNativePlatform()) return false;
   if (cachedNativeAvailable !== null) return cachedNativeAvailable;
   try {
     const SpeechRecognition = await getNativeSpeechRecognition();
-    const { available } = await SpeechRecognition.available();
-    cachedNativeAvailable = Boolean(available);
+    const res = await withTimeout(SpeechRecognition.available(), 1500, { available: false });
+    cachedNativeAvailable = Boolean(res?.available);
     if (cachedNativeAvailable) {
       try {
-        const perm = await SpeechRecognition.checkPermissions();
+        const perm = await withTimeout(SpeechRecognition.checkPermissions(), 1200, null);
         cachedNativePermissionGranted = perm?.speechRecognition === "granted";
       } catch {
         cachedNativePermissionGranted = false;

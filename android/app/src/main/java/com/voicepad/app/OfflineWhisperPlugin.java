@@ -252,19 +252,29 @@ public class OfflineWhisperPlugin extends Plugin {
         notifyListeners("listeningState", ret);
     }
 
+    private void notifyPrewarmProgress(int progress) {
+        JSObject ret = new JSObject();
+        ret.put("progress", progress);
+        notifyListeners("prewarmProgress", ret);
+    }
+
     private void ensureModelsLoaded() throws Exception {
         synchronized (modelLock) {
             if (whisperCtxPtr == 0L) {
+                notifyPrewarmProgress(20);
                 File whisperFile = copyAssetToFilesIfMissing(WHISPER_ASSET);
+                notifyPrewarmProgress(45);
                 whisperCtxPtr = initContext(whisperFile.getAbsolutePath());
                 if (whisperCtxPtr == 0L) {
                     throw new IllegalStateException("initContext returned null for " + whisperFile.getAbsolutePath());
                 }
             }
             if (vadDetector == null) {
+                notifyPrewarmProgress(75);
                 File sileroFile = copyAssetToFilesIfMissing(SILERO_ASSET);
                 vadDetector = new SileroVadDetector(sileroFile.getAbsolutePath());
             }
+            notifyPrewarmProgress(100);
         }
     }
 
