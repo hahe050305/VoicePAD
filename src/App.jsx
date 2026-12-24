@@ -318,20 +318,17 @@ const [filteredEntries, setFilteredEntries] = useState([]);
       return true;
     }
   });
-  const [splashPhase, setSplashPhase] = useState(() =>
-    Capacitor.isNativePlatform() ? "done" : "visible"
-  ); // "visible" | "fading" | "done"
+  const [splashPhase, setSplashPhase] = useState("visible"); // "visible" | "fading" | "done"
 
   useEffect(() => {
-    if (Capacitor.isNativePlatform()) return undefined;
     let fadeTimer = null;
     let doneTimer = null;
     let cancelled = false;
     // Wait for first painted frame in WebView before starting the shimmer fade timer
     const rafId = requestAnimationFrame(() => {
       if (cancelled) return;
-      fadeTimer = setTimeout(() => setSplashPhase("fading"), 1450);
-      doneTimer = setTimeout(() => setSplashPhase("done"), 1800);
+      fadeTimer = setTimeout(() => setSplashPhase("fading"), 1200);
+      doneTimer = setTimeout(() => setSplashPhase("done"), 1550);
     });
     return () => {
       cancelled = true;
