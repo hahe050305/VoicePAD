@@ -347,11 +347,14 @@ const [filteredEntries, setFilteredEntries] = useState([]);
     let doneTimer = null;
     let cancelled = false;
     // Wait for first painted frame in WebView before starting the shimmer fade timer.
-    // Shimmer finishes at ~1220ms; give a brief pause before fading out cleanly.
+    // First launch (~1.1s total): lets the 750ms shimmer complete before onboarding.
+    // Frequent launches (~700ms total): fades straight into the Voice Orb.
+    const fadeDelayMs = showOnboarding ? 880 : 450;
+    const doneDelayMs = showOnboarding ? 1130 : 700;
     const rafId = requestAnimationFrame(() => {
       if (cancelled) return;
-      fadeTimer = setTimeout(() => setSplashPhase("fading"), 1500);
-      doneTimer = setTimeout(() => setSplashPhase("done"), 1850);
+      fadeTimer = setTimeout(() => setSplashPhase("fading"), fadeDelayMs);
+      doneTimer = setTimeout(() => setSplashPhase("done"), doneDelayMs);
     });
     return () => {
       cancelled = true;
@@ -1540,7 +1543,7 @@ else await db.notes.delete(entry.id);
 const splashOverlay = splashPhase !== "done" ? (
   <div
     aria-hidden="true"
-    className={`fixed inset-0 z-[120] bg-[#07090e] flex flex-col items-center justify-center select-none transition-opacity duration-350 ${
+    className={`fixed inset-0 z-[120] bg-[#07090e] flex flex-col items-center justify-center select-none transition-opacity duration-250 ${
       splashPhase === "fading" ? "opacity-0 pointer-events-none" : "opacity-100"
     }`}
   >
