@@ -427,11 +427,11 @@ async function startWhisperFallback(session, complete, fail, onProcessingStart) 
     // Native Android path: whisper.cpp (ARM64 NEON) + Silero VAD
     if (hasNativeOfflineWhisper()) {
       const OfflineWhisper = getNativeOfflineWhisperPlugin();
-      activeEngine = "native-whisper";
       if (speechStatus.state !== "ready") {
         await prewarmWhisperTiny(0);
       }
-      if (session.cancelled || session.completed) return;
+      if (session.cancelled || session.completed || session.processingStarted) return;
+      activeEngine = "native-whisper";
 
       cleanupNativeListener();
       let startedEmitted = false;
@@ -478,7 +478,6 @@ async function startWhisperFallback(session, complete, fail, onProcessingStart) 
       return;
     }
 
-    activeEngine = "whisper";
     // Verify Whisper is ready/cached before starting audio capture when offline,
     // so we never flicker into "Listening..." and fail after recording.
     const isOffline = typeof navigator !== "undefined" && navigator.onLine === false;
@@ -490,7 +489,8 @@ async function startWhisperFallback(session, complete, fail, onProcessingStart) 
     } else {
       void prewarmWhisperTiny();
     }
-    if (session.cancelled || session.completed) return;
+    if (session.cancelled || session.completed || session.processingStarted) return;
+    activeEngine = "whisper";
 
     await startAudioCapture({
       silenceDurationMs: 800,
@@ -509,7 +509,11 @@ async function startWhisperFallback(session, complete, fail, onProcessingStart) 
         }
       },
     });
-    if (!session.cancelled && !session.completed && typeof session.onListeningStart === "function") {
+    if (session.cancelled || session.completed || session.processingStarted) {
+      cancelAudioCapture();
+      return;
+    }
+    if (typeof session.onListeningStart === "function") {
       session.onListeningStart();
     }
   } catch (err) {
