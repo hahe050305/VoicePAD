@@ -346,11 +346,12 @@ const [filteredEntries, setFilteredEntries] = useState([]);
     let fadeTimer = null;
     let doneTimer = null;
     let cancelled = false;
-    // Wait for first painted frame in WebView before starting the shimmer fade timer
+    // Wait for first painted frame in WebView before starting the shimmer fade timer.
+    // Shimmer finishes at ~1220ms; give a brief pause before fading out cleanly.
     const rafId = requestAnimationFrame(() => {
       if (cancelled) return;
-      fadeTimer = setTimeout(() => setSplashPhase("fading"), 1200);
-      doneTimer = setTimeout(() => setSplashPhase("done"), 1550);
+      fadeTimer = setTimeout(() => setSplashPhase("fading"), 1500);
+      doneTimer = setTimeout(() => setSplashPhase("done"), 1850);
     });
     return () => {
       cancelled = true;
@@ -1567,7 +1568,17 @@ const splashOverlay = splashPhase !== "done" ? (
   </div>
 ) : null;
 
-if (showOnboarding) { return ( <> {splashOverlay} <div onTouchStart={handleTouchStart} onTouchEnd={handleTouchEnd} className="fixed inset-0 z-[100] bg-[#07090e] text-slate-100 flex flex-col justify-between p-6 sm:p-8 select-none overflow-hidden"
+if (showOnboarding) {
+  if (splashPhase !== "done") {
+    return (
+      <div className="fixed inset-0 z-[120] bg-[#07090e]">
+        {splashOverlay}
+      </div>
+    );
+  }
+
+  return (
+    <div onTouchStart={handleTouchStart} onTouchEnd={handleTouchEnd} className="fixed inset-0 z-[100] bg-[#07090e] text-slate-100 flex flex-col justify-between p-6 sm:p-8 select-none overflow-hidden animate-in fade-in duration-300"
       >
         {/* Ambient Glow Orbs */}
 <div className="fixed top-[-100px] left-1/2 -translate-x-1/2 w-[520px] h-[360px] bg-indigo-600/20 blur-[130px] pointer-events-none rounded-full" /> <div className="fixed bottom-[-80px] right-[-80px] w-[360px] h-[360px] bg-violet-600/15 blur-[120px] pointer-events-none rounded-full" />
@@ -1690,7 +1701,6 @@ onClick={() => setOnboardingSlide((prev) => prev + 1)}
 <span className="text-base">🚀</span> </button> )} 
         </div>
       </div>
-      </>
     );
   }
 
