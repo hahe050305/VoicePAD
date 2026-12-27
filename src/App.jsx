@@ -687,8 +687,13 @@ return rms > 0.012;
         if (Array.isArray(manualMatches)) {
           await runVoiceSearch(manualMatches, activeSessionId);
         } else if (manualMatches === null) {
-          // Session already completed or was never active — don't leave UI stuck in Thinking/Resolving
+          // Session already completed or was cancelled before an engine started —
+          // don't leave UI stuck in Thinking or showing stale memories as "matched".
           setIsTranscribing(false);
+          if (!voiceTranscript && !voiceError && bestVoiceHitsRef.current.length === 0) {
+            setSearchMode("all");
+            setFilteredEntries(allEntries.slice(0, 20));
+          }
         }
       } catch (err) {
         if (activeSessionId !== voiceSessionIdRef.current) return;
@@ -702,6 +707,7 @@ return rms > 0.012;
       setIsListening(true);
       setSearchMode("voice");
       bestVoiceHitsRef.current = [];
+      setFilteredEntries([]);
       setVoiceTranscript("");
       setVoiceError("");
       try {
@@ -1850,9 +1856,11 @@ onClick={() => setOnboardingSlide((prev) => prev + 1)}
               ? filteredEntries.length > 0
                 ? "Matching memories..."
                 : "Listening..."
-              : filteredEntries.length > 0
-                ? `${filteredEntries.length} ${filteredEntries.length === 1 ? "memory" : "memories"} matched`
-                : "Voice search"}
+              : isTranscribing
+                ? "Thinking..."
+                : filteredEntries.length > 0
+                  ? `${filteredEntries.length} ${filteredEntries.length === 1 ? "memory" : "memories"} matched`
+                  : "Voice search"}
           </span>
           <button
             onClick={clearVoiceSearch}

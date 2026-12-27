@@ -18,11 +18,13 @@ public class SileroVadDetector implements AutoCloseable {
 
     public static final int SAMPLE_RATE = 16000;
     public static final int WINDOW_SAMPLES = 512;
+    private static final int CONTEXT_SAMPLES = 64;
 
     private final OrtEnvironment env;
     private final OrtSession session;
     private final boolean usesV5State;
     private float[][][] state;
+    private float[] context;
     private float[][][] h;
     private float[][][] c;
 
@@ -40,6 +42,7 @@ public class SileroVadDetector implements AutoCloseable {
     public synchronized void reset() {
         if (usesV5State) {
             state = new float[2][1][128];
+            context = new float[CONTEXT_SAMPLES];
         } else {
             h = new float[2][1][64];
             c = new float[2][1][64];
@@ -51,11 +54,21 @@ public class SileroVadDetector implements AutoCloseable {
             return 0.0f;
         }
 
-        long[] inputShape = new long[] { 1, WINDOW_SAMPLES };
-        long[] srShape = new long[] { 1 };
+        final float[] modelInput;
+        if (usesV5State) {
+            modelInput = new float[CONTEXT_SAMPLES + WINDOW_SAMPLES];
+            System.arraycopy(context, 0, modelInput, 0, CONTEXT_SAMPLES);
+            System.arraycopy(frame512, 0, modelInput, CONTEXT_SAMPLES, WINDOW_SAMPLES);
+            System.arraycopy(frame512, WINDOW_SAMPLES - CONTEXT_SAMPLES, context, 0, CONTEXT_SAMPLES);
+        } else {
+            modelInput = frame512;
+        }
+
+        long[] inputShape = new long[] { 1, modelInput.length };
+        long[] srShape = new long[0];
 
         Map<String, OnnxTensor> inputs = new HashMap<>();
-        OnnxTensor inputTensor = OnnxTensor.createTensor(env, FloatBuffer.wrap(frame512), inputShape);
+        OnnxTensor inputTensor = OnnxTensor.createTensor(env, FloatBuffer.wrap(modelInput), inputShape);
         OnnxTensor srTensor = OnnxTensor.createTensor(env, LongBuffer.wrap(new long[] { SAMPLE_RATE }), srShape);
         inputs.put("input", inputTensor);
         inputs.put("sr", srTensor);

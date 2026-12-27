@@ -84,79 +84,14 @@ async function isNativeSpeechAvailable() {
   }
 }
 
-// Persistent internet tracking — Offline Whisper is the default on mobile;
-// Google SpeechRecognition only fires when a stable, verified internet connection is present.
-const PERSISTENT_ONLINE_MS = 4000;
-let onlineSince = typeof navigator !== "undefined" && navigator.onLine !== false ? Date.now() : 0;
-let internetReachable = false;
-let connectivityListenersAttached = false;
-
-async function probeInternetReachability() {
-  if (typeof navigator !== "undefined" && navigator.onLine === false) {
-    internetReachable = false;
-    return false;
-  }
-  if (typeof fetch !== "function") return false;
-  const controller = typeof AbortController === "function" ? new AbortController() : null;
-  const timer = controller ? setTimeout(() => controller.abort(), 2000) : null;
-  try {
-    await fetch("https://clients3.google.com/generate_204", {
-      method: "HEAD",
-      mode: "no-cors",
-      cache: "no-store",
-      signal: controller?.signal,
-    });
-    internetReachable = navigator.onLine !== false;
-    return internetReachable;
-  } catch {
-    internetReachable = false;
-    return false;
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
-
-function ensureConnectivityTracking() {
-  if (connectivityListenersAttached || typeof window === "undefined") return;
-  connectivityListenersAttached = true;
-
-  const markOnline = () => {
-    if (!onlineSince) onlineSince = Date.now();
-    void probeInternetReachability();
-  };
-  const markOffline = () => {
-    onlineSince = 0;
-    internetReachable = false;
-  };
-
-  window.addEventListener("online", markOnline);
-  window.addEventListener("offline", markOffline);
-  window.addEventListener("focus", () => {
-    if (navigator.onLine === false) markOffline();
-    else markOnline();
-  });
-
-  if (typeof navigator !== "undefined" && navigator.onLine !== false) {
-    void probeInternetReachability();
-  }
-}
-
-function hasPersistentInternetConnection() {
-  ensureConnectivityTracking();
-  if (typeof navigator !== "undefined" && navigator.onLine === false) {
-    return false;
-  }
-  if (!onlineSince || !internetReachable) {
-    return false;
-  }
-  return Date.now() - onlineSince >= PERSISTENT_ONLINE_MS;
+function isDeviceOffline() {
+  return typeof navigator !== "undefined" && navigator.onLine === false;
 }
 
 export function prewarmSpeech() {
   if (typeof window === "undefined") return Promise.resolve(null);
   if (prewarmPromise) return prewarmPromise;
 
-  ensureConnectivityTracking();
   prewarmPromise = (async () => {
     const hasNative = await isNativeSpeechAvailable();
     const hasWeb = Boolean(getWebSpeechConstructor());
@@ -168,10 +103,9 @@ export function prewarmSpeech() {
     }
 
     if (hasNative || hasWeb) {
-      // Warm Offline Whisper promptly since it is the default engine unless
-      // a persistent internet connection is active.
-      const persistentOnline = hasPersistentInternetConnection();
-      await prewarmWhisperTiny(persistentOnline ? 1000 : 0);
+      // Warm Offline Whisper in the background so fallback is instant when
+      // offline or if online SpeechRecognition fails.
+      await prewarmWhisperTiny(isDeviceOffline() ? 0 : 1500);
       return { engine: hasNative ? "native" : "web" };
     }
 
@@ -315,16 +249,14 @@ export async function startHybridSpeechCapture({
     }
   };
 
-  const persistentOnline = hasPersistentInternetConnection();
-
-  // 0. Default to on-device Offline Whisper on mobile unless a persistent,
-  // verified internet connection is active (prevents hangs on spotty networks).
-  if (!persistentOnline && (Capacitor.isNativePlatform() || typeof navigator !== "undefined" && navigator.onLine === false)) {
+  // 0. If the device is explicitly offline, go straight to on-device Offline Whisper
+  if (isDeviceOffline()) {
     await startWhisperFallback(session, complete, fail, triggerProcessingStart);
     return;
   }
 
-  // 1. Native Mobile (Capacitor Android/iOS) — only when persistent internet is verified
+  // 1. Native Mobile (Capacitor Android/iOS) — fire online SpeechRecognition 1st,
+  // falling back automatically to OfflineWhisper on any non-permission failure.
   if (Capacitor.isNativePlatform()) {
     try {
       const SpeechRecognition = await getNativeSpeechRecognition();
@@ -397,7 +329,7 @@ export async function startHybridSpeechCapture({
             if (isNativePermissionError(err)) {
               cachedNativePermissionGranted = false;
               fail(err);
-            } else if (isNativeNoSpeechOrCancelError(err) && elapsedMs >= 450) {
+            } else if (isNativeNoSpeechOrCancelError(err) && elapsedMs >= 2000) {
               complete([]);
             } else {
               console.warn("[Speech] Native STT failed, falling back to on-device Whisper:", err);
@@ -606,8 +538,10 @@ export async function stopHybridSpeechCapture() {
       session.processingStarted = true;
       session.onProcessingStart();
     }
+    clearActiveStopTimeout();
     // Safety fallback in case Android SpeechRecognizer.stop() neither resolves nor rejects
-    setTimeout(() => {
+    activeStopTimeout = setTimeout(() => {
+      activeStopTimeout = null;
       if (!session.cancelled && !session.completed && typeof session.complete === "function") {
         session.complete([]);
       }
@@ -644,11 +578,13 @@ export async function stopHybridSpeechCapture() {
       session.processingStarted = true;
       session.onProcessingStart();
     }
-    setTimeout(() => {
+    clearActiveStopTimeout();
+    activeStopTimeout = setTimeout(() => {
+      activeStopTimeout = null;
       if (!session.cancelled && !session.completed && typeof session.complete === "function") {
         session.complete([]);
       }
-    }, 4500);
+    }, 6500);
     try {
       const OfflineWhisper = getNativeOfflineWhisperPlugin();
       OfflineWhisper?.stopListening().catch(() => {});

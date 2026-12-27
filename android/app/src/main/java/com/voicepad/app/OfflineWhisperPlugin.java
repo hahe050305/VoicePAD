@@ -21,6 +21,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 @CapacitorPlugin(
     name = "OfflineWhisper",
@@ -34,7 +35,8 @@ public class OfflineWhisperPlugin extends Plugin {
 
     private static final int SAMPLE_RATE = 16000;
     private static final int FRAME_SIZE = SileroVadDetector.WINDOW_SAMPLES; // 512 samples = 32ms
-    private static final float VAD_THRESHOLD = 0.45f;
+    private static final float VAD_THRESHOLD = 0.30f;
+    private static final float ENERGY_FALLBACK_RMS = 0.008f;
     private static final int PRE_SPEECH_FRAMES = 10;      // ~320ms pre-roll
     private static final int TRAILING_SILENCE_FRAMES = 22; // ~704ms after speech
     private static final int NO_SPEECH_TIMEOUT_FRAMES = 125; // ~4000ms complete silence
@@ -56,6 +58,7 @@ public class OfflineWhisperPlugin extends Plugin {
     private volatile boolean isCapturing = false;
     private volatile boolean manualStopRequested = false;
     private volatile boolean cancelRequested = false;
+    private final AtomicInteger sessionSeq = new AtomicInteger(0);
 
     @PluginMethod
     public void prewarm(PluginCall call) {
@@ -98,22 +101,41 @@ public class OfflineWhisperPlugin extends Plugin {
 
     @PluginMethod
     public void cancel(PluginCall call) {
+        sessionSeq.incrementAndGet();
         cancelRequested = true;
         manualStopRequested = true;
         call.resolve();
     }
 
     private void beginCaptureSession(PluginCall call) {
+        final int mySeq = sessionSeq.incrementAndGet();
         if (isCapturing) {
             cancelRequested = true;
             manualStopRequested = true;
+        } else {
+            cancelRequested = false;
+            manualStopRequested = false;
         }
 
         workerExecutor.execute(() -> {
+            if (mySeq != sessionSeq.get()) {
+                JSObject cancelledRes = new JSObject();
+                cancelledRes.put("text", "");
+                cancelledRes.put("noSpeech", true);
+                call.resolve(cancelledRes);
+                return;
+            }
             try {
                 ensureModelsLoaded();
                 if (whisperCtxPtr == 0L || vadDetector == null) {
                     call.reject("Offline Whisper model is not loaded.");
+                    return;
+                }
+                if (mySeq != sessionSeq.get()) {
+                    JSObject cancelledRes = new JSObject();
+                    cancelledRes.put("text", "");
+                    cancelledRes.put("noSpeech", true);
+                    call.resolve(cancelledRes);
                     return;
                 }
 
@@ -139,6 +161,17 @@ public class OfflineWhisperPlugin extends Plugin {
 
                 if (recorder.getState() != AudioRecord.STATE_INITIALIZED) {
                     recorder.release();
+                    recorder = new AudioRecord(
+                        MediaRecorder.AudioSource.MIC,
+                        SAMPLE_RATE,
+                        AudioFormat.CHANNEL_IN_MONO,
+                        AudioFormat.ENCODING_PCM_16BIT,
+                        bufferBytes
+                    );
+                }
+
+                if (recorder.getState() != AudioRecord.STATE_INITIALIZED) {
+                    recorder.release();
                     isCapturing = false;
                     call.reject("Could not initialize Android AudioRecord.");
                     return;
@@ -147,7 +180,9 @@ public class OfflineWhisperPlugin extends Plugin {
                 short[] shortFrame = new short[FRAME_SIZE];
                 ArrayDeque<float[]> preSpeechRing = new ArrayDeque<>(PRE_SPEECH_FRAMES + 1);
                 List<float[]> speechFrames = new ArrayList<>();
+                List<float[]> allCapturedFrames = new ArrayList<>();
                 boolean speechDetected = false;
+                float maxFrameRms = 0.0f;
                 int silenceFrames = 0;
                 int totalFrames = 0;
 
@@ -163,11 +198,26 @@ public class OfflineWhisperPlugin extends Plugin {
                         totalFrames++;
 
                         float[] floatFrame = new float[FRAME_SIZE];
+                        double sq = 0.0;
                         for (int i = 0; i < read; i++) {
-                            floatFrame[i] = shortFrame[i] / 32768.0f;
+                            float sample = shortFrame[i] / 32768.0f;
+                            floatFrame[i] = sample;
+                            sq += sample * sample;
+                        }
+                        float frameRms = (float) Math.sqrt(sq / Math.max(1, read));
+                        if (frameRms > maxFrameRms) {
+                            maxFrameRms = frameRms;
+                        }
+                        allCapturedFrames.add(floatFrame);
+
+                        float prob = 0.0f;
+                        try {
+                            prob = vadDetector.getSpeechProbability(floatFrame);
+                        } catch (Exception vadEx) {
+                            Log.w(TAG, "Silero VAD frame error, using RMS fallback", vadEx);
+                            prob = frameRms >= ENERGY_FALLBACK_RMS ? VAD_THRESHOLD : 0.0f;
                         }
 
-                        float prob = vadDetector.getSpeechProbability(floatFrame);
                         if (prob >= VAD_THRESHOLD) {
                             if (!speechDetected) {
                                 speechDetected = true;
@@ -215,7 +265,14 @@ public class OfflineWhisperPlugin extends Plugin {
 
                 notifyListeningState("stopped");
 
-                if (!speechDetected || speechFrames.isEmpty()) {
+                List<float[]> framesToTranscribe = speechFrames;
+                if ((!speechDetected || speechFrames.isEmpty())
+                        && allCapturedFrames.size() >= 8
+                        && (maxFrameRms >= ENERGY_FALLBACK_RMS || (manualStopRequested && maxFrameRms >= 0.005f))) {
+                    framesToTranscribe = allCapturedFrames;
+                }
+
+                if (framesToTranscribe.isEmpty()) {
                     JSObject emptyRes = new JSObject();
                     emptyRes.put("text", "");
                     emptyRes.put("noSpeech", true);
@@ -223,12 +280,14 @@ public class OfflineWhisperPlugin extends Plugin {
                     return;
                 }
 
-                float[] pcm = new float[speechFrames.size() * FRAME_SIZE];
+                float[] pcm = new float[framesToTranscribe.size() * FRAME_SIZE];
                 int offset = 0;
-                for (float[] frame : speechFrames) {
+                for (float[] frame : framesToTranscribe) {
                     System.arraycopy(frame, 0, pcm, offset, FRAME_SIZE);
                     offset += FRAME_SIZE;
                 }
+
+                normalizePcmInPlace(pcm);
 
                 int cores = Runtime.getRuntime().availableProcessors();
                 int threads = Math.min(4, Math.max(2, cores / 2));
@@ -244,6 +303,27 @@ public class OfflineWhisperPlugin extends Plugin {
                 call.reject("Offline Whisper failed: " + ex.getMessage());
             }
         });
+    }
+
+    private static void normalizePcmInPlace(float[] pcm) {
+        if (pcm == null || pcm.length == 0) return;
+        double sum = 0.0;
+        for (float v : pcm) sum += v;
+        float mean = (float) (sum / pcm.length);
+        float peak = 0.0f;
+        for (int i = 0; i < pcm.length; i++) {
+            float v = pcm[i] - mean;
+            pcm[i] = v;
+            float abs = Math.abs(v);
+            if (abs > peak) peak = abs;
+        }
+        if (peak > 0.002f && peak < 0.35f) {
+            float gain = Math.min(8.0f, 0.5f / peak);
+            for (int i = 0; i < pcm.length; i++) {
+                float scaled = pcm[i] * gain;
+                pcm[i] = scaled > 1.0f ? 1.0f : (scaled < -1.0f ? -1.0f : scaled);
+            }
+        }
     }
 
     private void notifyListeningState(String status) {
