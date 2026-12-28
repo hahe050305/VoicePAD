@@ -42,10 +42,10 @@ let cachedNativeAvailable = null;
 let cachedNativePermissionGranted = false;
 
 async function getNativeSpeechRecognition() {
-  if (cachedSpeechRecognition) return cachedSpeechRecognition;
+  if (cachedSpeechRecognition) return { plugin: cachedSpeechRecognition };
   const { SpeechRecognition } = await import("@capacitor-community/speech-recognition");
   cachedSpeechRecognition = SpeechRecognition;
-  return cachedSpeechRecognition;
+  return { plugin: cachedSpeechRecognition };
 }
 
 async function withTimeout(promise, ms, fallbackValue) {
@@ -66,7 +66,7 @@ async function isNativeSpeechAvailable() {
   if (!Capacitor.isNativePlatform()) return false;
   if (cachedNativeAvailable !== null) return cachedNativeAvailable;
   try {
-    const SpeechRecognition = await getNativeSpeechRecognition();
+    const { plugin: SpeechRecognition } = await getNativeSpeechRecognition();
     const res = await withTimeout(SpeechRecognition.available(), 1500, { available: false });
     cachedNativeAvailable = Boolean(res?.available);
     if (cachedNativeAvailable) {
@@ -262,7 +262,7 @@ export async function startHybridSpeechCapture({
   // falling back automatically to OfflineWhisper on any non-permission failure.
   if (Capacitor.isNativePlatform()) {
     try {
-      const SpeechRecognition = await getNativeSpeechRecognition();
+      const { plugin: SpeechRecognition } = await getNativeSpeechRecognition();
       if (cachedNativeAvailable === null) {
         const res = await withTimeout(SpeechRecognition.available(), 1500, { available: false });
         cachedNativeAvailable = Boolean(res?.available);
