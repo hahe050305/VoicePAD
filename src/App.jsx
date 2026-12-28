@@ -1815,7 +1815,6 @@ onClick={() => setOnboardingSlide((prev) => prev + 1)}
           {[
             { key: "clip",  label: "CLIP Vision", status: visionModelStatus, smoothPct: smoothVisionPct, barClass: "bg-indigo-400", trackClass: "bg-indigo-950/80", isRemote: true },
             { key: "ocr",   label: "OCR Text",    status: ocrStatus,         smoothPct: smoothOcrPct,    barClass: "bg-sky-400",    trackClass: "bg-sky-950/80",    isQueued: ocrQueued, isRemote: false },
-            { key: "voice", label: "Voice STT",   status: whisperTinyStatus,   smoothPct: smoothVoicePct,  barClass: "bg-violet-400", trackClass: "bg-violet-950/80", isRemote: !(Capacitor.isNativePlatform() && Capacitor.getPlatform() === "android") },
           ].map(({ key, label, status, smoothPct, barClass, trackClass, isQueued, isRemote }) => {
             const isReady = status.state === "ready" || modelsPreviouslyCached;
             const isError = status.state === "error";

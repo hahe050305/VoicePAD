@@ -13,6 +13,9 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
+import org.json.JSONObject;
+import org.vosk.Model;
+import org.vosk.Recognizer;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
@@ -30,7 +33,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class OfflineWhisperPlugin extends Plugin {
 
     private static final String TAG = "OfflineWhisperPlugin";
-    private static final String WHISPER_ASSET = "models/ggml-tiny.en-q5_1.bin";
+    private static final String VOSK_ASSET_DIR = "vosk-model-small-en-us-0.15";
     private static final String SILERO_ASSET = "models/silero_vad.onnx";
 
     private static final int SAMPLE_RATE = 16000;
@@ -42,16 +45,8 @@ public class OfflineWhisperPlugin extends Plugin {
     private static final int NO_SPEECH_TIMEOUT_FRAMES = 125; // ~4000ms complete silence
     private static final int MAX_CAPTURE_FRAMES = 250;     // ~8000ms hard cap
 
-    static {
-        System.loadLibrary("whisper_jni");
-    }
-
-    private native long initContext(String modelPath);
-    private native void freeContext(long ctxPtr);
-    private native String transcribeAudio(long ctxPtr, float[] audioData, int numThreads);
-
     private final ExecutorService workerExecutor = Executors.newSingleThreadExecutor();
-    private volatile long whisperCtxPtr = 0L;
+    private volatile Model voskModel = null;
     private SileroVadDetector vadDetector = null;
     private final Object modelLock = new Object();
 
@@ -66,7 +61,7 @@ public class OfflineWhisperPlugin extends Plugin {
             try {
                 ensureModelsLoaded();
                 JSObject ret = new JSObject();
-                ret.put("ready", whisperCtxPtr != 0L && vadDetector != null);
+                ret.put("ready", voskModel != null && vadDetector != null);
                 call.resolve(ret);
             } catch (Throwable ex) {
                 Log.e(TAG, "Failed to prewarm native Whisper + Silero VAD", ex);
@@ -178,125 +173,102 @@ public class OfflineWhisperPlugin extends Plugin {
                 }
 
                 short[] shortFrame = new short[FRAME_SIZE];
-                ArrayDeque<float[]> preSpeechRing = new ArrayDeque<>(PRE_SPEECH_FRAMES + 1);
-                List<float[]> speechFrames = new ArrayList<>();
-                List<float[]> allCapturedFrames = new ArrayList<>();
+                ArrayDeque<short[]> preSpeechRing = new ArrayDeque<>(PRE_SPEECH_FRAMES + 1);
                 boolean speechDetected = false;
                 float maxFrameRms = 0.0f;
                 int silenceFrames = 0;
                 int totalFrames = 0;
 
-                try {
-                    recorder.startRecording();
-                    notifyListeningState("started");
-
-                    while (!cancelRequested && !manualStopRequested && totalFrames < MAX_CAPTURE_FRAMES) {
-                        int read = recorder.read(shortFrame, 0, FRAME_SIZE, AudioRecord.READ_BLOCKING);
-                        if (read <= 0) {
-                            continue;
-                        }
-                        totalFrames++;
-
-                        float[] floatFrame = new float[FRAME_SIZE];
-                        double sq = 0.0;
-                        for (int i = 0; i < read; i++) {
-                            float sample = shortFrame[i] / 32768.0f;
-                            floatFrame[i] = sample;
-                            sq += sample * sample;
-                        }
-                        float frameRms = (float) Math.sqrt(sq / Math.max(1, read));
-                        if (frameRms > maxFrameRms) {
-                            maxFrameRms = frameRms;
-                        }
-                        allCapturedFrames.add(floatFrame);
-
-                        float prob = 0.0f;
-                        try {
-                            prob = vadDetector.getSpeechProbability(floatFrame);
-                        } catch (Exception vadEx) {
-                            Log.w(TAG, "Silero VAD frame error, using RMS fallback", vadEx);
-                            prob = frameRms >= ENERGY_FALLBACK_RMS ? VAD_THRESHOLD : 0.0f;
-                        }
-
-                        if (prob >= VAD_THRESHOLD) {
-                            if (!speechDetected) {
-                                speechDetected = true;
-                                while (!preSpeechRing.isEmpty()) {
-                                    speechFrames.add(preSpeechRing.pollFirst());
-                                }
-                            }
-                            speechFrames.add(floatFrame);
-                            silenceFrames = 0;
-                        } else {
-                            if (!speechDetected) {
-                                if (preSpeechRing.size() >= PRE_SPEECH_FRAMES) {
-                                    preSpeechRing.pollFirst();
-                                }
-                                preSpeechRing.addLast(floatFrame);
-                                if (totalFrames >= NO_SPEECH_TIMEOUT_FRAMES) {
-                                    break;
-                                }
-                            } else {
-                                speechFrames.add(floatFrame);
-                                silenceFrames++;
-                                if (silenceFrames >= TRAILING_SILENCE_FRAMES) {
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                } finally {
+                try (Recognizer recognizer = new Recognizer(voskModel, SAMPLE_RATE)) {
                     try {
-                        recorder.stop();
-                    } catch (Exception ignored) {
+                        recorder.startRecording();
+                        notifyListeningState("started");
+
+                        while (!cancelRequested && !manualStopRequested && totalFrames < MAX_CAPTURE_FRAMES) {
+                            int read = recorder.read(shortFrame, 0, FRAME_SIZE, AudioRecord.READ_BLOCKING);
+                            if (read <= 0) {
+                                continue;
+                            }
+                            totalFrames++;
+
+                            float[] floatFrame = new float[FRAME_SIZE];
+                            double sq = 0.0;
+                            for (int i = 0; i < read; i++) {
+                                float sample = shortFrame[i] / 32768.0f;
+                                floatFrame[i] = sample;
+                                sq += sample * sample;
+                            }
+                            float frameRms = (float) Math.sqrt(sq / Math.max(1, read));
+                            if (frameRms > maxFrameRms) {
+                                maxFrameRms = frameRms;
+                            }
+
+                            float prob = 0.0f;
+                            try {
+                                prob = vadDetector.getSpeechProbability(floatFrame);
+                            } catch (Exception vadEx) {
+                                Log.w(TAG, "Silero VAD frame error, using RMS fallback", vadEx);
+                                prob = frameRms >= ENERGY_FALLBACK_RMS ? VAD_THRESHOLD : 0.0f;
+                            }
+
+                            if (prob >= VAD_THRESHOLD || (manualStopRequested && frameRms >= 0.005f)) {
+                                if (!speechDetected) {
+                                    speechDetected = true;
+                                    while (!preSpeechRing.isEmpty()) {
+                                        short[] pre = preSpeechRing.pollFirst();
+                                        recognizer.acceptWaveForm(pre, pre.length);
+                                    }
+                                }
+                                recognizer.acceptWaveForm(shortFrame, read);
+                                silenceFrames = 0;
+                            } else {
+                                if (!speechDetected) {
+                                    if (preSpeechRing.size() >= PRE_SPEECH_FRAMES) {
+                                        preSpeechRing.pollFirst();
+                                    }
+                                    short[] copy = new short[read];
+                                    System.arraycopy(shortFrame, 0, copy, 0, read);
+                                    preSpeechRing.addLast(copy);
+                                    if (totalFrames >= NO_SPEECH_TIMEOUT_FRAMES) {
+                                        break;
+                                    }
+                                } else {
+                                    recognizer.acceptWaveForm(shortFrame, read);
+                                    silenceFrames++;
+                                    if (silenceFrames >= TRAILING_SILENCE_FRAMES) {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    } finally {
+                        try {
+                            recorder.stop();
+                        } catch (Exception ignored) {
+                        }
+                        recorder.release();
+                        isCapturing = false;
                     }
-                    recorder.release();
-                    isCapturing = false;
-                }
 
-                if (cancelRequested) {
+                    if (cancelRequested) {
+                        notifyListeningState("stopped");
+                        JSObject cancelledRes = new JSObject();
+                        cancelledRes.put("text", "");
+                        cancelledRes.put("noSpeech", true);
+                        call.resolve(cancelledRes);
+                        return;
+                    }
+
                     notifyListeningState("stopped");
-                    JSObject cancelledRes = new JSObject();
-                    cancelledRes.put("text", "");
-                    cancelledRes.put("noSpeech", true);
-                    call.resolve(cancelledRes);
-                    return;
+
+                    String finalJson = recognizer.getFinalResult();
+                    String rawText = new JSONObject(finalJson).optString("text", "").trim();
+
+                    JSObject res = new JSObject();
+                    res.put("text", rawText);
+                    res.put("noSpeech", !speechDetected && rawText.isEmpty());
+                    call.resolve(res);
                 }
-
-                notifyListeningState("stopped");
-
-                List<float[]> framesToTranscribe = speechFrames;
-                if ((!speechDetected || speechFrames.isEmpty())
-                        && allCapturedFrames.size() >= 8
-                        && (maxFrameRms >= ENERGY_FALLBACK_RMS || (manualStopRequested && maxFrameRms >= 0.005f))) {
-                    framesToTranscribe = allCapturedFrames;
-                }
-
-                if (framesToTranscribe.isEmpty()) {
-                    JSObject emptyRes = new JSObject();
-                    emptyRes.put("text", "");
-                    emptyRes.put("noSpeech", true);
-                    call.resolve(emptyRes);
-                    return;
-                }
-
-                float[] pcm = new float[framesToTranscribe.size() * FRAME_SIZE];
-                int offset = 0;
-                for (float[] frame : framesToTranscribe) {
-                    System.arraycopy(frame, 0, pcm, offset, FRAME_SIZE);
-                    offset += FRAME_SIZE;
-                }
-
-                normalizePcmInPlace(pcm);
-
-                int cores = Runtime.getRuntime().availableProcessors();
-                int threads = Math.min(4, Math.max(2, cores / 2));
-                String rawText = transcribeAudio(whisperCtxPtr, pcm, threads);
-
-                JSObject res = new JSObject();
-                res.put("text", rawText != null ? rawText.trim() : "");
-                res.put("noSpeech", false);
-                call.resolve(res);
             } catch (Throwable ex) {
                 isCapturing = false;
                 Log.e(TAG, "OfflineWhisper capture/transcribe failed", ex);
@@ -340,21 +312,45 @@ public class OfflineWhisperPlugin extends Plugin {
 
     private void ensureModelsLoaded() throws Exception {
         synchronized (modelLock) {
-            if (whisperCtxPtr == 0L) {
+            if (voskModel == null) {
                 notifyPrewarmProgress(20);
-                File whisperFile = copyAssetToFilesIfMissing(WHISPER_ASSET);
-                notifyPrewarmProgress(45);
-                whisperCtxPtr = initContext(whisperFile.getAbsolutePath());
-                if (whisperCtxPtr == 0L) {
-                    throw new IllegalStateException("initContext returned null for " + whisperFile.getAbsolutePath());
-                }
+                File voskDir = copyAssetDirToFilesIfMissing(VOSK_ASSET_DIR);
+                notifyPrewarmProgress(55);
+                voskModel = new Model(voskDir.getAbsolutePath());
             }
             if (vadDetector == null) {
-                notifyPrewarmProgress(75);
+                notifyPrewarmProgress(80);
                 File sileroFile = copyAssetToFilesIfMissing(SILERO_ASSET);
                 vadDetector = new SileroVadDetector(sileroFile.getAbsolutePath());
             }
             notifyPrewarmProgress(100);
+        }
+    }
+
+    private File copyAssetDirToFilesIfMissing(String assetDir) throws Exception {
+        File outDir = new File(getContext().getFilesDir(), assetDir);
+        File marker = new File(outDir, ".copied");
+        if (marker.exists()) {
+            return outDir;
+        }
+        copyAssetDirRecursive(assetDir, outDir);
+        //noinspection ResultOfMethodCallIgnored
+        marker.createNewFile();
+        return outDir;
+    }
+
+    private void copyAssetDirRecursive(String assetPath, File outFile) throws Exception {
+        String[] children = getContext().getAssets().list(assetPath);
+        if (children != null && children.length > 0) {
+            if (!outFile.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                outFile.mkdirs();
+            }
+            for (String child : children) {
+                copyAssetDirRecursive(assetPath + "/" + child, new File(outFile, child));
+            }
+        } else {
+            copyAssetToFilesIfMissing(assetPath);
         }
     }
 

@@ -219,3 +219,20 @@ test("speechService stress: online-first Web Speech, rapid cancel isolation, and
     }
   }
 });
+
+test("Short-query offline STT phrases pass sanitizeTranscript cleanly", async () => {
+  const { sanitizeTranscript } = await import("../src/services/whisperTinyService.js");
+  const queries = [
+    "my bike",
+    "my license plate",
+    "wifi password",
+    "passport",
+    "car keys",
+  ];
+  for (const q of queries) {
+    assert.equal(sanitizeTranscript(q), q);
+    assert.equal(sanitizeTranscript(`  ${q}  `), q);
+  }
+  assert.equal(sanitizeTranscript(""), "");
+  assert.equal(sanitizeTranscript("[BLANK_AUDIO]"), "");
+});

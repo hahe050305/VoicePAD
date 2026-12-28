@@ -55,6 +55,7 @@ dependencies {
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
     implementation project(':capacitor-cordova-android-plugins')
     implementation "com.microsoft.onnxruntime:onnxruntime-android:1.20.0"
+    implementation "com.alphacephei:vosk-android:0.3.47"
 }
 
 apply from: 'capacitor.build.gradle'
