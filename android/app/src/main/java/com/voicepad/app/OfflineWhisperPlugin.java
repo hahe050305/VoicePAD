@@ -68,7 +68,7 @@ public class OfflineWhisperPlugin extends Plugin {
                 JSObject ret = new JSObject();
                 ret.put("ready", whisperCtxPtr != 0L && vadDetector != null);
                 call.resolve(ret);
-            } catch (Exception ex) {
+            } catch (Throwable ex) {
                 Log.e(TAG, "Failed to prewarm native Whisper + Silero VAD", ex);
                 call.reject("Failed to initialize offline speech models: " + ex.getMessage());
             }
@@ -297,7 +297,7 @@ public class OfflineWhisperPlugin extends Plugin {
                 res.put("text", rawText != null ? rawText.trim() : "");
                 res.put("noSpeech", false);
                 call.resolve(res);
-            } catch (Exception ex) {
+            } catch (Throwable ex) {
                 isCapturing = false;
                 Log.e(TAG, "OfflineWhisper capture/transcribe failed", ex);
                 call.reject("Offline Whisper failed: " + ex.getMessage());
