@@ -517,18 +517,31 @@ const loadEntries = useCallback(async () => { await seedDemoData();
     // enqueued after the current render/paint cycle, keeping the main thread
     // free for scrolling, taps, and other UI interactions during download.
     let cancelled = false;
+    let ocrFallbackTimer = null;
+    const startOcr = () => {
+      if (cancelled) return;
+      if (ocrFallbackTimer) {
+        clearTimeout(ocrFallbackTimer);
+        ocrFallbackTimer = null;
+      }
+      setOcrQueued(false);
+      void prewarmOCR();
+    };
     const phase1Timer = setTimeout(() => {
       void prewarmSpeech();
-      void Promise.resolve(prewarmVisionModel()).finally(() => {
-        if (cancelled) return;
-        setOcrQueued(false);
-        void prewarmOCR();
-      });
+      if (typeof navigator !== "undefined" && navigator.onLine === false && !clipPreviouslyCached) {
+        // Offline with uncached CLIP: start local OCR immediately instead of waiting on remote CLIP.
+        startOcr();
+      } else {
+        ocrFallbackTimer = setTimeout(startOcr, 4000);
+        void Promise.resolve(prewarmVisionModel()).finally(startOcr);
+      }
     }, 0);
 
     return () => {
       cancelled = true;
       clearTimeout(phase1Timer);
+      if (ocrFallbackTimer) clearTimeout(ocrFallbackTimer);
       unsubscribeVisionStatus();
       unsubscribeOcrStatus();
       unsubscribeWhisperTiny();
@@ -1802,7 +1815,7 @@ onClick={() => setOnboardingSlide((prev) => prev + 1)}
           {[
             { key: "clip",  label: "CLIP Vision", status: visionModelStatus, smoothPct: smoothVisionPct, barClass: "bg-indigo-400", trackClass: "bg-indigo-950/80", isRemote: true },
             { key: "ocr",   label: "OCR Text",    status: ocrStatus,         smoothPct: smoothOcrPct,    barClass: "bg-sky-400",    trackClass: "bg-sky-950/80",    isQueued: ocrQueued, isRemote: false },
-            { key: "voice", label: "Voice STT",   status: whisperTinyStatus,   smoothPct: smoothVoicePct,  barClass: "bg-violet-400", trackClass: "bg-violet-950/80", isRemote: true },
+            { key: "voice", label: "Voice STT",   status: whisperTinyStatus,   smoothPct: smoothVoicePct,  barClass: "bg-violet-400", trackClass: "bg-violet-950/80", isRemote: !(Capacitor.isNativePlatform() && Capacitor.getPlatform() === "android") },
           ].map(({ key, label, status, smoothPct, barClass, trackClass, isQueued, isRemote }) => {
             const isReady = status.state === "ready" || modelsPreviouslyCached;
             const isError = status.state === "error";
@@ -1834,6 +1847,11 @@ onClick={() => setOnboardingSlide((prev) => prev + 1)}
                     style={{ width: `${isReady ? 100 : isQueued ? 0 : Math.max(status.state === "loading" ? 4 : 0, displayPct)}%` }}
                   />
                 </div>
+                {isError && status.error && (
+                  <p className="text-[9px] text-amber-300/80 truncate" title={status.error}>
+                    {status.error}
+                  </p>
+                )}
               </div>
             );
           })}

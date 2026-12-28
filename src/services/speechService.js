@@ -90,7 +90,10 @@ function isDeviceOffline() {
 
 export function prewarmSpeech() {
   if (typeof window === "undefined") return Promise.resolve(null);
-  if (prewarmPromise) return prewarmPromise;
+  if (prewarmPromise && speechStatus.state !== "error") return prewarmPromise;
+  if (speechStatus.state === "error") {
+    prewarmPromise = null;
+  }
 
   prewarmPromise = (async () => {
     const hasNative = await isNativeSpeechAvailable();
