@@ -2298,6 +2298,11 @@ onClick={() => setOnboardingSlide((prev) => prev + 1)}
                   </div>
                 )}
                 <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
+                  {(!entry.tags || entry.tags.length === 0) && !entry.embedding && !entry.clipFailed && (
+                    <span className="text-[10px] px-2.5 py-0.5 rounded-full bg-indigo-500/10 text-indigo-300/80 border border-indigo-400/20 font-medium animate-pulse">
+                      Tagging...
+                    </span>
+                  )}
                   {entry.tags?.map((tag) => (
                     <span
                       key={tag}
