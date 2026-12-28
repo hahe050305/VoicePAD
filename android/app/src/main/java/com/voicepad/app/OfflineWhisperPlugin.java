@@ -122,8 +122,8 @@ public class OfflineWhisperPlugin extends Plugin {
             }
             try {
                 ensureModelsLoaded();
-                if (whisperCtxPtr == 0L || vadDetector == null) {
-                    call.reject("Offline Whisper model is not loaded.");
+                if (voskModel == null || vadDetector == null) {
+                    call.reject("Offline Vosk model is not loaded.");
                     return;
                 }
                 if (mySeq != sessionSeq.get()) {
@@ -386,9 +386,9 @@ public class OfflineWhisperPlugin extends Plugin {
                 vadDetector.close();
                 vadDetector = null;
             }
-            if (whisperCtxPtr != 0L) {
-                freeContext(whisperCtxPtr);
-                whisperCtxPtr = 0L;
+            if (voskModel != null) {
+                voskModel.close();
+                voskModel = null;
             }
         }
         super.handleOnDestroy();
