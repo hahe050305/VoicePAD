@@ -79,6 +79,30 @@ export function shouldShowPredictive(entry) {
 // Smoothly interpolates a raw progress value (0-100) using rAF-based lerping
 // so progress bars glide between sparse worker events instead of snapping.
 // `speed` controls how fast the displayed value catches up: higher = faster.
+function extractOcrHighlight(searchQuery, ocrText) {
+  const q = (searchQuery || "").toLowerCase();
+  const text = (ocrText || "").trim();
+  if (!q || !text) return null;
+
+  if (/\b(aadhar|aadhaar|uid)\b/.test(q)) {
+    const m = text.match(/\b\d{4}[\s-]?\d{4}[\s-]?\d{4}\b/);
+    if (m) return { label: "Aadhaar", value: m[0].replace(/\s+/g, " ").trim() };
+  }
+  if (/\b(plate|license|number\s*plate|bike|car|vehicle|rc)\b/.test(q)) {
+    const m = text.match(/\b[A-Z]{2}[\s-]?\d{1,2}[\s-]?[A-Z]{1,3}[\s-]?\d{1,4}\b/i);
+    if (m) return { label: "Plate", value: m[0].toUpperCase().replace(/\s+/g, " ").trim() };
+  }
+  if (/\bpan\b/.test(q)) {
+    const m = text.match(/\b[A-Z]{5}\d{4}[A-Z]\b/i);
+    if (m) return { label: "PAN", value: m[0].toUpperCase() };
+  }
+  if (/\b(number|id|code|pin)\b/.test(q)) {
+    const m = text.match(/\b[A-Z0-9]{2,}[- ]?\d{4,}\b/i);
+    if (m) return { label: "ID", value: m[0].trim() };
+  }
+  return null;
+}
+
 function useSmoothedProgress(target, speed = 0.07, paused = false) {
   const [display, setDisplay] = useState(target);
   const rafRef = useRef(null);
@@ -2298,6 +2322,24 @@ onClick={() => setOnboardingSlide((prev) => prev + 1)}
                   </div>
                 )}
                 <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
+                  {(() => {
+                    const activeQ = searchMode === "voice" ? voiceTranscript : query;
+                    const highlight = extractOcrHighlight(activeQ, entry.ocrText);
+                    if (!highlight) return null;
+                    return (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          navigator.clipboard?.writeText(highlight.value);
+                        }}
+                        title="Tap to copy"
+                        className="text-[10px] px-2.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-400/30 font-semibold hover:bg-emerald-500/25 transition"
+                      >
+                        {highlight.label}: {highlight.value}
+                      </button>
+                    );
+                  })()}
                   {(!entry.tags || entry.tags.length === 0) && !entry.embedding && !entry.clipFailed && (
                     <span className="text-[10px] px-2.5 py-0.5 rounded-full bg-indigo-500/10 text-indigo-300/80 border border-indigo-400/20 font-medium animate-pulse">
                       Tagging...
