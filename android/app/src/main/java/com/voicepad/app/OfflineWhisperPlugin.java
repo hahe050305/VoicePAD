@@ -330,12 +330,10 @@ public class OfflineWhisperPlugin extends Plugin {
         synchronized (modelLock) {
             if (sherpaRecognizer == null) {
                 notifyPrewarmProgress(20);
-                OnlineTransducerModelConfig transducer = new OnlineTransducerModelConfig(
-                    SHERPA_ASSET_DIR + "/encoder-epoch-99-avg-1.int8.onnx",
-                    SHERPA_ASSET_DIR + "/decoder-epoch-99-avg-1.int8.onnx",
-                    SHERPA_ASSET_DIR + "/joiner-epoch-99-avg-1.int8.onnx",
-                    null
-                );
+                OnlineTransducerModelConfig transducer = new OnlineTransducerModelConfig();
+                transducer.setEncoder(SHERPA_ASSET_DIR + "/encoder-epoch-99-avg-1.int8.onnx");
+                transducer.setDecoder(SHERPA_ASSET_DIR + "/decoder-epoch-99-avg-1.int8.onnx");
+                transducer.setJoiner(SHERPA_ASSET_DIR + "/joiner-epoch-99-avg-1.int8.onnx");
                 OnlineModelConfig modelConfig = new OnlineModelConfig();
                 modelConfig.setTransducer(transducer);
                 modelConfig.setTokens(SHERPA_ASSET_DIR + "/tokens.txt");
