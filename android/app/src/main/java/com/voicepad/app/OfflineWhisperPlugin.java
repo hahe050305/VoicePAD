@@ -333,7 +333,8 @@ public class OfflineWhisperPlugin extends Plugin {
                 OnlineTransducerModelConfig transducer = new OnlineTransducerModelConfig(
                     SHERPA_ASSET_DIR + "/encoder-epoch-99-avg-1.int8.onnx",
                     SHERPA_ASSET_DIR + "/decoder-epoch-99-avg-1.int8.onnx",
-                    SHERPA_ASSET_DIR + "/joiner-epoch-99-avg-1.int8.onnx"
+                    SHERPA_ASSET_DIR + "/joiner-epoch-99-avg-1.int8.onnx",
+                    null
                 );
                 OnlineModelConfig modelConfig = new OnlineModelConfig();
                 modelConfig.setTransducer(transducer);
