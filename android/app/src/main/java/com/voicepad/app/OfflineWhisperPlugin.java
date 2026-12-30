@@ -181,7 +181,7 @@ public class OfflineWhisperPlugin extends Plugin {
                 int silenceFrames = 0;
                 int totalFrames = 0;
 
-                OnlineStream stream = sherpaRecognizer.createStream();
+                OnlineStream stream = sherpaRecognizer.createStream("");
                 try {
                     try {
                         recorder.startRecording();
@@ -330,25 +330,26 @@ public class OfflineWhisperPlugin extends Plugin {
         synchronized (modelLock) {
             if (sherpaRecognizer == null) {
                 notifyPrewarmProgress(20);
-                File modelDir = copyAssetDirToFilesIfMissing(SHERPA_ASSET_DIR);
+                OnlineTransducerModelConfig transducer = new OnlineTransducerModelConfig(
+                    SHERPA_ASSET_DIR + "/encoder-epoch-99-avg-1.int8.onnx",
+                    SHERPA_ASSET_DIR + "/decoder-epoch-99-avg-1.int8.onnx",
+                    SHERPA_ASSET_DIR + "/joiner-epoch-99-avg-1.int8.onnx"
+                );
+                OnlineModelConfig modelConfig = new OnlineModelConfig();
+                modelConfig.setTransducer(transducer);
+                modelConfig.setTokens(SHERPA_ASSET_DIR + "/tokens.txt");
+                modelConfig.setNumThreads(2);
+                modelConfig.setDebug(false);
+
+                FeatureConfig featConfig = new FeatureConfig(SAMPLE_RATE, 80, 0.0f);
+
+                OnlineRecognizerConfig config = new OnlineRecognizerConfig();
+                config.setFeatConfig(featConfig);
+                config.setModelConfig(modelConfig);
+                config.setDecodingMethod("greedy_search");
+
                 notifyPrewarmProgress(55);
-                OnlineTransducerModelConfig transducer = OnlineTransducerModelConfig.builder()
-                    .setEncoder(new File(modelDir, "encoder-epoch-99-avg-1.int8.onnx").getAbsolutePath())
-                    .setDecoder(new File(modelDir, "decoder-epoch-99-avg-1.int8.onnx").getAbsolutePath())
-                    .setJoiner(new File(modelDir, "joiner-epoch-99-avg-1.int8.onnx").getAbsolutePath())
-                    .build();
-                OnlineModelConfig modelConfig = OnlineModelConfig.builder()
-                    .setTransducer(transducer)
-                    .setTokens(new File(modelDir, "tokens.txt").getAbsolutePath())
-                    .setNumThreads(2)
-                    .setDebug(false)
-                    .build();
-                OnlineRecognizerConfig config = OnlineRecognizerConfig.builder()
-                    .setFeatureConfig(FeatureConfig.builder().setSampleRate(SAMPLE_RATE).setFeatureDim(80).build())
-                    .setModelConfig(modelConfig)
-                    .setDecodingMethod("greedy_search")
-                    .build();
-                sherpaRecognizer = new OnlineRecognizer(config);
+                sherpaRecognizer = new OnlineRecognizer(getContext().getAssets(), config);
             }
             if (vadDetector == null) {
                 notifyPrewarmProgress(80);
