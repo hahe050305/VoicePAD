@@ -214,6 +214,21 @@ The journey to making VoicePad truly "see" and connect with voice commands was t
 
   * Segregated heavy computation into separate Web Workers (`visionWorker.js`, `ocrWorker.js`, `ocrPreprocessWorker.js`).
 
+### 5. Offline STT Latency & Accuracy (Whisper → Vosk → Sherpa-ONNX)
+
+* **The Challenge**: `whisper.cpp` took 60–90s on mid-range mobile CPUs, and Vosk's small model confused short phrases (e.g. `"car keys"` → `"geese"`).
+* **The Solution**: Replaced both with **Sherpa-ONNX Streaming Zipformer (EN 20M int8)** gated by **Silero VAD v5**, delivering <0.2s latency on stop and higher accuracy offline.
+
+### 6. Capacitor Proxy `.then()` Trap
+
+* **The Challenge**: Returning a Capacitor plugin `Proxy` from an `async` helper triggered JS thenable unwrapping, throwing `"SpeechRecognition.then() is not implemented on android"`.
+* **The Solution**: Wrapped the plugin reference in a plain `{ plugin }` object in `speechService.js`, restoring both online `SpeechRecognition` and the microphone permission flow.
+
+### 7. CLIP False-Positive Runner-Up Tags
+
+* **The Challenge**: A low cosine threshold (`0.19`) and wide margin (`0.035`) let unrelated runner-up tags (`#headphones` on selfies, `#package` on rooftops) appear on cards.
+* **The Solution**: Tightened `extractVisualTags` in `visionWorker.js` (`threshold = 0.235`, margin `0.02`) and added a pulsing `"Tagging..."` pill until CLIP finishes.
+
   * Implemented non-blocking **background model pre-warming** (`prewarmVisionModel`, `prewarmOCR`): models compile silently after the feed has mounted.
 
   * Built an idle teardown watchdog: if no inference occurs, model buffers are released to keep device thermals and RAM usage minimal.
@@ -232,12 +247,13 @@ The system has been exercised and unit-tested against diverse, unconstrained rea
 | **Structured Identity Cards** | PAN, Aadhaar, Driving Licenses with complex layouts | Regex extraction gated by government keyword contextual validation. | Tagged with `#document`; masked structured values saved for instant retrieval. |
 | **Receipts & Invoices** | Thermal paper, faded text, total amounts | OCR variant generation extracts prices and dates; CLIP prompts isolate store bills. | Tagged with `#receipt, #bill`. Queries like *"expenses"* or *"bill"* return top match. |
 | **Everyday Physical Objects** | Desk laptops, coffee mugs, water bottles, keys | 512-dimensional CLIP cosine similarity against visual category dictionary. | Instantly auto-tagged (`#coffee, #cup`, `#laptop, #tech`) with zero cloud calls. |
+| **Offline Short-Query Voice** | `"my bike"`, `"my license plate"`, `"car keys"`, `"aadhar number"` | Online `SpeechRecognition` → offline **Sherpa-ONNX Zipformer** + **Silero VAD v5** + OCR extraction pill. | Instant (<0.2s) offline transcription and copyable `Aadhaar:` / `Plate:` pills. |
 
-All tagging rules, OCR plate parsing, Whisper audio prep, acoustic bridges, spaced-phrase matching, and ranking filters are covered by **40 automated unit tests** across `tests/recognition.test.js`, `tests/search-and-tagger.test.js`, and `tests/whisper-tiny.test.js`:
+All tagging rules, OCR plate parsing, Silero VAD v5, Whisper/Sherpa DSP, acoustic bridges, spaced-phrase matching, and short-query STT phrases are covered by **45 automated unit & stress tests** across `tests/recognition.test.js`, `tests/search-and-tagger.test.js`, `tests/whisper-tiny.test.js`, and `tests/voice-pipeline-stress.test.js`:
 
 ```bash
 npm test
-# tests 40 | pass 40 | fail 0
+# tests 45 | pass 45 | fail 0
 ```
 
 ---
@@ -301,7 +317,7 @@ npx cap open android
 
 ## 📌 Architecture Notes & Key Files
 
-* [`src/App.jsx`](file:///c:/Projects/VoicePad/src/App.jsx) – Main UI, minimal shimmer splash screen, live web camera modal, instant capture pipeline, progressive model status, and stale-guarded search.
+* [`src/App.jsx`](file:///c:/Projects/VoicePad/src/App.jsx) – Main UI, native OS splash handoff, live web camera modal, `"Tagging..."` + OCR extraction pills, progressive model status, and stale-guarded search.
 
 * [`src/search.js`](file:///c:/Projects/VoicePad/src/search.js) – Hybrid scoring engine (spaced-phrase + compact matching, cross-vehicle conflict guard, corpus biasing, CLIP cosine similarity, and `filterBestOrSimilarMatches`).
 
@@ -311,11 +327,11 @@ npx cap open android
 
 * [`src/acousticBridges.js`](file:///c:/Projects/VoicePad/src/acousticBridges.js) & [`src/phonetic.js`](file:///c:/Projects/VoicePad/src/phonetic.js) – STT confusion bridges and Double Metaphone phonetic matching.
 
-* [`src/services/speechService.js`](file:///c:/Projects/VoicePad/src/services/speechService.js) – Hybrid speech orchestrator across Android `SpeechRecognition`, browser Web Speech API, and offline Whisper fallback.
+* [`src/services/speechService.js`](file:///c:/Projects/VoicePad/src/services/speechService.js) – Online-first hybrid speech orchestrator across Android `SpeechRecognition`, browser Web Speech API, and offline Sherpa-ONNX fallback.
 
-* [`src/services/whisperTinyService.js`](file:///c:/Projects/VoicePad/src/services/whisperTinyService.js) & [`src/workers/whisperTinyWorker.js`](file:///c:/Projects/VoicePad/src/workers/whisperTinyWorker.js) – Offline Whisper Tiny STT bridge (native `OfflineWhisper` on Android, `onnx-community/whisper-tiny.en` WASM on web).
+* [`android/app/src/main/java/com/voicepad/app/OfflineWhisperPlugin.java`](file:///c:/Projects/VoicePad/android/app/src/main/java/com/voicepad/app/OfflineWhisperPlugin.java) & [`SileroVadDetector.java`](file:///c:/Projects/VoicePad/android/app/src/main/java/com/voicepad/app/SileroVadDetector.java) – Native Android offline STT plugin running **Sherpa-ONNX Streaming Zipformer (EN 20M int8)** gated by **Silero VAD v5**.
 
-* [`src/services/visionService.js`](file:///c:/Projects/VoicePad/src/services/visionService.js) & [`src/workers/visionWorker.js`](file:///c:/Projects/VoicePad/src/workers/visionWorker.js) – Offline Web Worker running `Xenova/clip-vit-base-patch32` for 512-d embeddings and visual tags.
+* [`src/services/visionService.js`](file:///c:/Projects/VoicePad/src/services/visionService.js) & [`src/workers/visionWorker.js`](file:///c:/Projects/VoicePad/src/workers/visionWorker.js) – Offline Web Worker running `Xenova/clip-vit-base-patch32` for 512-d embeddings and thresholded visual tags (`0.235`).
 
 * [`src/workers/imagePrepWorker.js`](file:///c:/Projects/VoicePad/src/workers/imagePrepWorker.js) – Off-thread `OffscreenCanvas` worker for `1440px` storage optimization and `400px` thumbnail generation.
 
