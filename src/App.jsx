@@ -722,8 +722,6 @@ return rms > 0.012;
     } else {
       const sessionId = ++voiceSessionIdRef.current;
       listeningRef.current = true;
-      setIsListening(true);
-      setSearchMode("voice");
       bestVoiceHitsRef.current = [];
       setFilteredEntries([]);
       setVoiceTranscript("");
