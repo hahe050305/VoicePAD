@@ -352,7 +352,7 @@ async function getCandidateEmbeddings(tokenizer, textModel) {
   return candidatePromptEmbeddingsPromise;
 }
 
-function extractVisualTags(imageEmbedding, candidateEmbeddings, threshold = 0.19) {
+function extractVisualTags(imageEmbedding, candidateEmbeddings, threshold = 0.235) {
   if (!imageEmbedding || !candidateEmbeddings || candidateEmbeddings.length === 0) return [];
   const scored = [];
   for (let i = 0; i < VISUAL_CATEGORIES.length; i++) {
@@ -374,7 +374,7 @@ function extractVisualTags(imageEmbedding, candidateEmbeddings, threshold = 0.19
   const tags = new Set();
 
   for (const item of scored) {
-    if (item.score >= threshold && item.score >= topScore - 0.035) {
+    if (item.score >= threshold && item.score >= topScore - 0.02) {
       for (const t of item.tags) {
         if (tags.size < 4) tags.add(t);
       }
