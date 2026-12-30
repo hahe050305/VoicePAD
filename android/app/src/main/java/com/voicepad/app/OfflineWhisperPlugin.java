@@ -13,9 +13,12 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
-import org.json.JSONObject;
-import org.vosk.Model;
-import org.vosk.Recognizer;
+import com.k2fsa.sherpa.onnx.FeatureConfig;
+import com.k2fsa.sherpa.onnx.OnlineModelConfig;
+import com.k2fsa.sherpa.onnx.OnlineRecognizer;
+import com.k2fsa.sherpa.onnx.OnlineRecognizerConfig;
+import com.k2fsa.sherpa.onnx.OnlineStream;
+import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
@@ -33,7 +36,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class OfflineWhisperPlugin extends Plugin {
 
     private static final String TAG = "OfflineWhisperPlugin";
-    private static final String VOSK_ASSET_DIR = "vosk-model-small-en-us-0.15";
+    private static final String SHERPA_ASSET_DIR = "sherpa-onnx-streaming-zipformer-en-20M-2023-02-17";
     private static final String SILERO_ASSET = "models/silero_vad.onnx";
 
     private static final int SAMPLE_RATE = 16000;
@@ -46,7 +49,7 @@ public class OfflineWhisperPlugin extends Plugin {
     private static final int MAX_CAPTURE_FRAMES = 250;     // ~8000ms hard cap
 
     private final ExecutorService workerExecutor = Executors.newSingleThreadExecutor();
-    private volatile Model voskModel = null;
+    private volatile OnlineRecognizer sherpaRecognizer = null;
     private SileroVadDetector vadDetector = null;
     private final Object modelLock = new Object();
 
@@ -61,7 +64,7 @@ public class OfflineWhisperPlugin extends Plugin {
             try {
                 ensureModelsLoaded();
                 JSObject ret = new JSObject();
-                ret.put("ready", voskModel != null && vadDetector != null);
+                ret.put("ready", sherpaRecognizer != null && vadDetector != null);
                 call.resolve(ret);
             } catch (Throwable ex) {
                 Log.e(TAG, "Failed to prewarm native Whisper + Silero VAD", ex);
@@ -122,8 +125,8 @@ public class OfflineWhisperPlugin extends Plugin {
             }
             try {
                 ensureModelsLoaded();
-                if (voskModel == null || vadDetector == null) {
-                    call.reject("Offline Vosk model is not loaded.");
+                if (sherpaRecognizer == null || vadDetector == null) {
+                    call.reject("Offline Sherpa-ONNX model is not loaded.");
                     return;
                 }
                 if (mySeq != sessionSeq.get()) {
@@ -173,13 +176,13 @@ public class OfflineWhisperPlugin extends Plugin {
                 }
 
                 short[] shortFrame = new short[FRAME_SIZE];
-                ArrayDeque<short[]> preSpeechRing = new ArrayDeque<>(PRE_SPEECH_FRAMES + 1);
+                ArrayDeque<float[]> preSpeechRing = new ArrayDeque<>(PRE_SPEECH_FRAMES + 1);
                 boolean speechDetected = false;
-                float maxFrameRms = 0.0f;
                 int silenceFrames = 0;
                 int totalFrames = 0;
 
-                try (Recognizer recognizer = new Recognizer(voskModel, SAMPLE_RATE)) {
+                OnlineStream stream = sherpaRecognizer.createStream();
+                try {
                     try {
                         recorder.startRecording();
                         notifyListeningState("started");
@@ -191,7 +194,7 @@ public class OfflineWhisperPlugin extends Plugin {
                             }
                             totalFrames++;
 
-                            float[] floatFrame = new float[FRAME_SIZE];
+                            float[] floatFrame = new float[read];
                             double sq = 0.0;
                             for (int i = 0; i < read; i++) {
                                 float sample = shortFrame[i] / 32768.0f;
@@ -199,15 +202,16 @@ public class OfflineWhisperPlugin extends Plugin {
                                 sq += sample * sample;
                             }
                             float frameRms = (float) Math.sqrt(sq / Math.max(1, read));
-                            if (frameRms > maxFrameRms) {
-                                maxFrameRms = frameRms;
-                            }
 
                             float prob = 0.0f;
-                            try {
-                                prob = vadDetector.getSpeechProbability(floatFrame);
-                            } catch (Exception vadEx) {
-                                Log.w(TAG, "Silero VAD frame error, using RMS fallback", vadEx);
+                            if (read == FRAME_SIZE) {
+                                try {
+                                    prob = vadDetector.getSpeechProbability(floatFrame);
+                                } catch (Exception vadEx) {
+                                    Log.w(TAG, "Silero VAD frame error, using RMS fallback", vadEx);
+                                    prob = frameRms >= ENERGY_FALLBACK_RMS ? VAD_THRESHOLD : 0.0f;
+                                }
+                            } else {
                                 prob = frameRms >= ENERGY_FALLBACK_RMS ? VAD_THRESHOLD : 0.0f;
                             }
 
@@ -215,25 +219,32 @@ public class OfflineWhisperPlugin extends Plugin {
                                 if (!speechDetected) {
                                     speechDetected = true;
                                     while (!preSpeechRing.isEmpty()) {
-                                        short[] pre = preSpeechRing.pollFirst();
-                                        recognizer.acceptWaveForm(pre, pre.length);
+                                        float[] pre = preSpeechRing.pollFirst();
+                                        stream.acceptWaveform(pre, SAMPLE_RATE);
+                                        while (sherpaRecognizer.isReady(stream)) {
+                                            sherpaRecognizer.decode(stream);
+                                        }
                                     }
                                 }
-                                recognizer.acceptWaveForm(shortFrame, read);
+                                stream.acceptWaveform(floatFrame, SAMPLE_RATE);
+                                while (sherpaRecognizer.isReady(stream)) {
+                                    sherpaRecognizer.decode(stream);
+                                }
                                 silenceFrames = 0;
                             } else {
                                 if (!speechDetected) {
                                     if (preSpeechRing.size() >= PRE_SPEECH_FRAMES) {
                                         preSpeechRing.pollFirst();
                                     }
-                                    short[] copy = new short[read];
-                                    System.arraycopy(shortFrame, 0, copy, 0, read);
-                                    preSpeechRing.addLast(copy);
+                                    preSpeechRing.addLast(floatFrame);
                                     if (totalFrames >= NO_SPEECH_TIMEOUT_FRAMES) {
                                         break;
                                     }
                                 } else {
-                                    recognizer.acceptWaveForm(shortFrame, read);
+                                    stream.acceptWaveform(floatFrame, SAMPLE_RATE);
+                                    while (sherpaRecognizer.isReady(stream)) {
+                                        sherpaRecognizer.decode(stream);
+                                    }
                                     silenceFrames++;
                                     if (silenceFrames >= TRAILING_SILENCE_FRAMES) {
                                         break;
@@ -261,13 +272,18 @@ public class OfflineWhisperPlugin extends Plugin {
 
                     notifyListeningState("stopped");
 
-                    String finalJson = recognizer.getFinalResult();
-                    String rawText = new JSONObject(finalJson).optString("text", "").trim();
+                    stream.inputFinished();
+                    while (sherpaRecognizer.isReady(stream)) {
+                        sherpaRecognizer.decode(stream);
+                    }
+                    String rawText = sherpaRecognizer.getResult(stream).getText().trim();
 
                     JSObject res = new JSObject();
                     res.put("text", rawText);
                     res.put("noSpeech", !speechDetected && rawText.isEmpty());
                     call.resolve(res);
+                } finally {
+                    stream.release();
                 }
             } catch (Throwable ex) {
                 isCapturing = false;
@@ -312,11 +328,27 @@ public class OfflineWhisperPlugin extends Plugin {
 
     private void ensureModelsLoaded() throws Exception {
         synchronized (modelLock) {
-            if (voskModel == null) {
+            if (sherpaRecognizer == null) {
                 notifyPrewarmProgress(20);
-                File voskDir = copyAssetDirToFilesIfMissing(VOSK_ASSET_DIR);
+                File modelDir = copyAssetDirToFilesIfMissing(SHERPA_ASSET_DIR);
                 notifyPrewarmProgress(55);
-                voskModel = new Model(voskDir.getAbsolutePath());
+                OnlineTransducerModelConfig transducer = OnlineTransducerModelConfig.builder()
+                    .setEncoder(new File(modelDir, "encoder-epoch-99-avg-1.int8.onnx").getAbsolutePath())
+                    .setDecoder(new File(modelDir, "decoder-epoch-99-avg-1.int8.onnx").getAbsolutePath())
+                    .setJoiner(new File(modelDir, "joiner-epoch-99-avg-1.int8.onnx").getAbsolutePath())
+                    .build();
+                OnlineModelConfig modelConfig = OnlineModelConfig.builder()
+                    .setTransducer(transducer)
+                    .setTokens(new File(modelDir, "tokens.txt").getAbsolutePath())
+                    .setNumThreads(2)
+                    .setDebug(false)
+                    .build();
+                OnlineRecognizerConfig config = OnlineRecognizerConfig.builder()
+                    .setFeatureConfig(FeatureConfig.builder().setSampleRate(SAMPLE_RATE).setFeatureDim(80).build())
+                    .setModelConfig(modelConfig)
+                    .setDecodingMethod("greedy_search")
+                    .build();
+                sherpaRecognizer = new OnlineRecognizer(config);
             }
             if (vadDetector == null) {
                 notifyPrewarmProgress(80);
@@ -386,9 +418,9 @@ public class OfflineWhisperPlugin extends Plugin {
                 vadDetector.close();
                 vadDetector = null;
             }
-            if (voskModel != null) {
-                voskModel.close();
-                voskModel = null;
+            if (sherpaRecognizer != null) {
+                sherpaRecognizer.release();
+                sherpaRecognizer = null;
             }
         }
         super.handleOnDestroy();
