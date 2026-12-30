@@ -64,7 +64,7 @@ public class OfflineWhisperPlugin extends Plugin {
             try {
                 ensureModelsLoaded();
                 JSObject ret = new JSObject();
-                ret.put("ready", sherpaRecognizer != null && vadDetector != null);
+                ret.put("ready", sherpaRecognizer != null);
                 call.resolve(ret);
             } catch (Throwable ex) {
                 Log.e(TAG, "Failed to prewarm native Whisper + Silero VAD", ex);
@@ -125,7 +125,7 @@ public class OfflineWhisperPlugin extends Plugin {
             }
             try {
                 ensureModelsLoaded();
-                if (sherpaRecognizer == null || vadDetector == null) {
+                if (sherpaRecognizer == null) {
                     call.reject("Offline Sherpa-ONNX model is not loaded.");
                     return;
                 }
@@ -204,11 +204,10 @@ public class OfflineWhisperPlugin extends Plugin {
                             float frameRms = (float) Math.sqrt(sq / Math.max(1, read));
 
                             float prob = 0.0f;
-                            if (read == FRAME_SIZE) {
+                            if (vadDetector != null && read == FRAME_SIZE) {
                                 try {
                                     prob = vadDetector.getSpeechProbability(floatFrame);
-                                } catch (Exception vadEx) {
-                                    Log.w(TAG, "Silero VAD frame error, using RMS fallback", vadEx);
+                                } catch (Throwable vadEx) {
                                     prob = frameRms >= ENERGY_FALLBACK_RMS ? VAD_THRESHOLD : 0.0f;
                                 }
                             } else {
@@ -352,8 +351,13 @@ public class OfflineWhisperPlugin extends Plugin {
             }
             if (vadDetector == null) {
                 notifyPrewarmProgress(80);
-                File sileroFile = copyAssetToFilesIfMissing(SILERO_ASSET);
-                vadDetector = new SileroVadDetector(sileroFile.getAbsolutePath());
+                try {
+                    File sileroFile = copyAssetToFilesIfMissing(SILERO_ASSET);
+                    vadDetector = new SileroVadDetector(sileroFile.getAbsolutePath());
+                } catch (Throwable vadEx) {
+                    Log.w(TAG, "Silero VAD unavailable (using RMS gating): " + vadEx.getMessage());
+                    vadDetector = null;
+                }
             }
             notifyPrewarmProgress(100);
         }
