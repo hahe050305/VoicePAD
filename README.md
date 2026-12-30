@@ -55,7 +55,7 @@ Every layer of VoicePad went through deliberate architectural iterations based o
 ```
 ┌────────────────────────────────────────────────────────────────────────┐
 │                                 VoicePad UI                            │
-│              (React 19 + Tailwind CSS + Shimmer Splash + Camera)       │
+│              (React 19 + Tailwind CSS + Native Splash + Camera)        │
 └───────────────────▲────────────────────────────────▲───────────────────┘
                     │                                │
        [Spoken Voice Stream]                [Camera / Image Upload]
@@ -63,7 +63,7 @@ Every layer of VoicePad went through deliberate architectural iterations based o
     ┌───────────────▼───────────────┐  ┌─────────────▼──────────────────┐
     │   Hybrid Speech Orchestrator  │  │  Image Prep Web Worker         │
     │   (OS STT / Web Speech API    │  │  (1440px Storage + 400px Thumb)│
-    │    + Offline Whisper Tiny)    │  └─────────────┬──────────────────┘
+    │    + Sherpa-ONNX + Silero VAD)│  └─────────────┬──────────────────┘
     └───────────────┬───────────────┘                │
                     │                  ┌─────────────▼──────────────────┐
                     │                  │  Vision Web Worker (CLIP-ViT)  │
