@@ -140,7 +140,9 @@ public class OfflineWhisperPlugin extends Plugin {
                 isCapturing = true;
                 manualStopRequested = false;
                 cancelRequested = false;
-                vadDetector.reset();
+                if (vadDetector != null) {
+                    vadDetector.reset();
+                }
 
                 int minBufBytes = AudioRecord.getMinBufferSize(
                     SAMPLE_RATE,
