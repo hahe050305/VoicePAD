@@ -571,7 +571,7 @@ async function embedImage(imageSource) {
     let visualTags = [];
     try {
       const candidates = await getCandidateEmbeddings(tokenizer, textModel);
-      visualTags = extractVisualTags(embedding, candidates);
+      visualTags = extractVisualTags(embedding, candidates, isMobileClip ? 0.17 : 0.235);
     } catch (tagErr) {
       console.warn("[VisionWorker] Visual tag extraction skipped:", tagErr);
     }
