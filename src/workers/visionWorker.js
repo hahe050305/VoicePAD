@@ -239,6 +239,33 @@ const VISUAL_CATEGORIES = [
   { prompt: "a photo of a pet cat or kitten", tags: ["#cat", "#pet"] },
   { prompt: "a photo of green plants or flowers", tags: ["#plants", "#nature"] },
   { prompt: "a photo of outdoor landscape, trees, or scenery", tags: ["#scenery", "#nature"] },
+
+  // Home Appliances & Electronics
+  { prompt: "a photo of an air conditioner, AC unit, or wall-mounted cooling appliance", tags: ["#appliance", "#ac"] },
+  { prompt: "a photo of a ceiling fan, table fan, or air cooler", tags: ["#appliance", "#fan"] },
+  { prompt: "a photo of a refrigerator, washing machine, microwave, or kitchen appliance", tags: ["#appliance", "#kitchen"] },
+  { prompt: "a photo of a television, TV screen, or remote control", tags: ["#tv", "#appliance"] },
+  { prompt: "a photo of a phone charger, USB cable, power adapter, or power bank", tags: ["#charger", "#cable"] },
+  { prompt: "a photo of a Wi-Fi router, modem, or network device", tags: ["#router", "#tech"] },
+
+  // Personal Items & Accessories
+  { prompt: "a photo of house keys, car keys, bike keys, or a keychain", tags: ["#keys"] },
+  { prompt: "a photo of a leather wallet, purse, or cardholder", tags: ["#wallet"] },
+  { prompt: "a photo of a backpack, handbag, or luggage bag", tags: ["#bag"] },
+  { prompt: "a photo of a wristwatch or smartwatch", tags: ["#watch"] },
+  { prompt: "a photo of eyeglasses, sunglasses, or spectacles", tags: ["#glasses"] },
+  { prompt: "a photo of sneakers, shoes, sandals, or footwear", tags: ["#shoes"] },
+  { prompt: "a photo of clothing, shirt, jacket, or outfit", tags: ["#clothes"] },
+
+  // Furniture, Rooms & Buildings
+  { prompt: "a photo of a chair, sofa, table, bed, or indoor furniture", tags: ["#furniture", "#room"] },
+  { prompt: "a photo of a building, house exterior, rooftop, or street", tags: ["#building", "#outdoor"] },
+  { prompt: "a photo of a door, lock, gate, or window", tags: ["#door", "#home"] },
+
+  // Tools, Medicine & Everyday Objects
+  { prompt: "a photo of hand tools, screwdriver, wrench, or hardware", tags: ["#tools", "#hardware"] },
+  { prompt: "a photo of medicine, pill bottle, tablet strip, or medical kit", tags: ["#medicine", "#health"] },
+  { prompt: "a photo of groceries, fruits, vegetables, or packaged food", tags: ["#food", "#groceries"] },
 ];
 
 let candidatePromptEmbeddings = null;
