@@ -175,6 +175,28 @@ const [filteredEntries, setFilteredEntries] = useState([]);
       return false;
     }
   });
+  const [ocrPreviouslyCached, setOcrPreviouslyCached] = useState(() => {
+    try {
+      return (
+        typeof window !== "undefined" &&
+        (localStorage.getItem("voicepad_ocr_cached_v1") === "true" ||
+          localStorage.getItem("voicepad_models_cached_v2") === "true")
+      );
+    } catch {
+      return false;
+    }
+  });
+  const [voicePreviouslyCached, setVoicePreviouslyCached] = useState(() => {
+    try {
+      return (
+        typeof window !== "undefined" &&
+        (localStorage.getItem("voicepad_voice_cached_v1") === "true" ||
+          localStorage.getItem("voicepad_models_cached_v2") === "true")
+      );
+    } catch {
+      return false;
+    }
+  });
   const [showModelsPopup, setShowModelsPopup] = useState(false);
   const modelsPopupDismissedRef = useRef(false);
   const bestVoiceHitsRef = useRef([]);
@@ -209,27 +231,31 @@ const [filteredEntries, setFilteredEntries] = useState([]);
   const isOcrLoading = ocrStatus.state === "loading";
   const isWhisperTinyLoading = whisperTinyStatus.state === "loading";
   const isClipEffectivelyReady = clipPreviouslyCached || visionModelStatus.state === "ready";
+  const isOcrEffectivelyReady = ocrPreviouslyCached || ocrStatus.state === "ready";
+  const isVoiceEffectivelyReady = voicePreviouslyCached || whisperTinyStatus.state === "ready";
   // While offline, a remote model download error is treated as paused (not a hard error)
   // so the UI shows "Paused (Offline)" instead of "AI Offline" and auto-resumes online.
   const hasAnyModelError =
     !modelsPreviouslyCached &&
     isOnline &&
-    ((!clipPreviouslyCached && visionModelStatus.state === "error") ||
-      ocrStatus.state === "error" ||
-      whisperTinyStatus.state === "error");
+    ((!isClipEffectivelyReady && visionModelStatus.state === "error") ||
+      (!isOcrEffectivelyReady && ocrStatus.state === "error") ||
+      (!isVoiceEffectivelyReady && whisperTinyStatus.state === "error"));
   // Treat as "ready" once all workers report ready, OR if models were previously
   // cached (they warm up silently from cache — no need to wait for workers).
   const allModelsReady =
     modelsPreviouslyCached ||
     (isClipEffectivelyReady &&
-      ocrStatus.state === "ready" &&
-      whisperTinyStatus.state === "ready");
+      isOcrEffectivelyReady &&
+      isVoiceEffectivelyReady);
   // OCR may still be in its "queued" delay window — treat that as loading too
   // so the status badge and popup reflect the full download in progress.
   const isAnyModelLoading =
     !modelsPreviouslyCached &&
     !allModelsReady &&
-    ((!clipPreviouslyCached && isVisionLoading) || isOcrLoading || isWhisperTinyLoading || ocrQueued);
+    ((!isClipEffectivelyReady && isVisionLoading) ||
+      (!isOcrEffectivelyReady && (isOcrLoading || ocrQueued)) ||
+      (!isVoiceEffectivelyReady && isWhisperTinyLoading));
   const isDownloadPausedOffline =
     !modelsPreviouslyCached &&
     !clipPreviouslyCached &&
@@ -267,11 +293,11 @@ const [filteredEntries, setFilteredEntries] = useState([]);
   // between sparse worker events rather than snapping to each reported value.
   // Freeze immediately when offline or errored so bars never keep climbing without internet.
   const rawVisionPct  = (modelsPreviouslyCached || isClipEffectivelyReady) ? 100 : Math.max(0, Math.min(100, visionModelStatus.progress ?? 0));
-  const rawOcrPct     = (modelsPreviouslyCached || ocrStatus.state         === "ready") ? 100 : Math.max(0, Math.min(100, ocrStatus.progress         ?? 0));
-  const rawVoicePct   = (modelsPreviouslyCached || whisperTinyStatus.state === "ready") ? 100 : Math.max(0, Math.min(100, whisperTinyStatus.progress   ?? 0));
+  const rawOcrPct     = (modelsPreviouslyCached || isOcrEffectivelyReady) ? 100 : Math.max(0, Math.min(100, ocrStatus.progress ?? 0));
+  const rawVoicePct   = (modelsPreviouslyCached || isVoiceEffectivelyReady) ? 100 : Math.max(0, Math.min(100, whisperTinyStatus.progress ?? 0));
   const freezeRemoteBars = !modelsPreviouslyCached && !isOnline;
   const smoothVisionPct = useSmoothedProgress(rawVisionPct, 0.12, freezeRemoteBars || visionModelStatus.state === "error");
-  const smoothOcrPct    = useSmoothedProgress(modelsPreviouslyCached ? 100 : (ocrQueued ? 0 : rawOcrPct), 0.12, ocrStatus.state === "error");
+  const smoothOcrPct    = useSmoothedProgress((modelsPreviouslyCached || isOcrEffectivelyReady) ? 100 : (ocrQueued ? 0 : rawOcrPct), 0.12, ocrStatus.state === "error");
   const smoothVoicePct  = useSmoothedProgress(rawVoicePct, 0.12, freezeRemoteBars || whisperTinyStatus.state === "error");
 
   // Compute overall progress across all 3 models so finishing Voice or CLIP
@@ -293,6 +319,24 @@ const [filteredEntries, setFilteredEntries] = useState([]);
       } catch { /* ignore storage errors */ }
     }
   }, [visionModelStatus.state, clipPreviouslyCached]);
+
+  useEffect(() => {
+    if (ocrStatus.state === "ready" && !ocrPreviouslyCached) {
+      setOcrPreviouslyCached(true);
+      try {
+        localStorage.setItem("voicepad_ocr_cached_v1", "true");
+      } catch { /* ignore storage errors */ }
+    }
+  }, [ocrStatus.state, ocrPreviouslyCached]);
+
+  useEffect(() => {
+    if (whisperTinyStatus.state === "ready" && !voicePreviouslyCached) {
+      setVoicePreviouslyCached(true);
+      try {
+        localStorage.setItem("voicepad_voice_cached_v1", "true");
+      } catch { /* ignore storage errors */ }
+    }
+  }, [whisperTinyStatus.state, voicePreviouslyCached]);
 
   useEffect(() => {
     if (allModelsReady && !modelsPreviouslyCached) {
@@ -1777,7 +1821,12 @@ onClick={() => setOnboardingSlide((prev) => prev + 1)}
             { key: "ocr",   label: "OCR Text",    status: ocrStatus,         smoothPct: smoothOcrPct,    barClass: "bg-sky-400",    trackClass: "bg-sky-950/80",    isQueued: ocrQueued, isRemote: false },
             { key: "voice", label: "Voice STT",   status: whisperTinyStatus,   smoothPct: smoothVoicePct,  barClass: "bg-violet-400", trackClass: "bg-violet-950/80", isRemote: !(Capacitor.isNativePlatform() && Capacitor.getPlatform() === "android") },
           ].map(({ key, label, status, smoothPct, barClass, trackClass, isQueued, isRemote }) => {
-            const isReady = status.state === "ready" || modelsPreviouslyCached;
+            const isCached =
+              modelsPreviouslyCached ||
+              (key === "clip" && clipPreviouslyCached) ||
+              (key === "ocr" && ocrPreviouslyCached) ||
+              (key === "voice" && voicePreviouslyCached);
+            const isReady = status.state === "ready" || isCached;
             const isError = status.state === "error";
             const isPausedOffline = !isReady && !isError && !isQueued && isRemote && !isOnline;
             // Use the smoothed value for display so the number increments
