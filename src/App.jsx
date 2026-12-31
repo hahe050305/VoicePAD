@@ -1368,10 +1368,9 @@ const extractTagsFromText = (text) => { if (!text || !text.trim()) return ["#ima
               }
             })();
 
-            // 3. Run OCR after CLIP finishes so pure images already have visual tags
-            // before confidence / predictive popup state is evaluated.
+            // 3. Run OCR in parallel with CLIP so native ML Kit OCR returns immediately
+            // without waiting on CLIP warmup or WASM inference.
             const ocrTask = (async () => {
-              await clipTask;
               try {
                 let ocrInput = file;
                 if (!file?._nativePath) {

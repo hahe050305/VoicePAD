@@ -49,10 +49,122 @@ async function hasLocalOrtWasm() {
   }
 }
 
+async function hasLocalMobileClipFiles() {
+  try {
+    const [vRes, tRes] = await Promise.all([
+      fetch("/models/mobileclip-s0/vision_model_quantized.onnx", { method: "HEAD" }),
+      fetch("/models/mobileclip-s0/text_model_quantized.onnx", { method: "HEAD" }),
+    ]);
+    const vType = vRes.headers.get("content-type") || "";
+    const tType = tRes.headers.get("content-type") || "";
+    return vRes.ok && tRes.ok && !vType.includes("text/html") && !tType.includes("text/html");
+  } catch {
+    return false;
+  }
+}
+
+async function preprocessImageForMobileClip(blob) {
+  const bitmap = await createImageBitmap(blob, {
+    resizeWidth: 256,
+    resizeHeight: 256,
+    resizeQuality: "high",
+  });
+  try {
+    const canvas = new OffscreenCanvas(256, 256);
+    const ctx = canvas.getContext("2d");
+    ctx.drawImage(bitmap, 0, 0, 256, 256);
+    const { data } = ctx.getImageData(0, 0, 256, 256);
+    const planeSize = 256 * 256;
+    const tensorData = new Float32Array(3 * planeSize);
+    for (let i = 0; i < planeSize; i++) {
+      const idx = i * 4;
+      tensorData[i] = data[idx] / 255.0;
+      tensorData[planeSize + i] = data[idx + 1] / 255.0;
+      tensorData[2 * planeSize + i] = data[idx + 2] / 255.0;
+    }
+    return tensorData;
+  } finally {
+    bitmap.close();
+  }
+}
+
 async function getClipModels() {
   if (!clipPromise) {
     publishModelStatus({ state: "loading", progress: null });
     clipPromise = (async () => {
+      const [hasMobileClip, localOrt] = await Promise.all([
+        hasLocalMobileClipFiles(),
+        hasLocalOrtWasm(),
+      ]);
+
+      if (hasMobileClip) {
+        const ort = await import("onnxruntime-web");
+        if (localOrt) {
+          ort.env.wasm.wasmPaths = {
+            mjs: "/ort/ort-wasm-simd-threaded.asyncify.mjs",
+            wasm: "/ort/ort-wasm-simd-threaded.asyncify.wasm",
+          };
+        }
+        if (!self.crossOriginIsolated) {
+          ort.env.wasm.numThreads = 1;
+        }
+        publishModelStatus({ state: "loading", progress: 15 });
+
+        const { AutoTokenizer, env } = await import("@huggingface/transformers");
+        env.useBrowserCache = true;
+        const tokenizer = await AutoTokenizer.from_pretrained("Xenova/clip-vit-base-patch32");
+        publishModelStatus({ state: "loading", progress: 35 });
+
+        const sessionOptions = { executionProviders: ["wasm"] };
+        const visionSession = await ort.InferenceSession.create(
+          "/models/mobileclip-s0/vision_model_quantized.onnx",
+          sessionOptions
+        );
+        publishModelStatus({ state: "loading", progress: 65 });
+
+        const textSession = await ort.InferenceSession.create(
+          "/models/mobileclip-s0/text_model_quantized.onnx",
+          sessionOptions
+        );
+        publishModelStatus({ state: "loading", progress: 95 });
+
+        const padTo77 = (texts) => {
+          const encoded = tokenizer(texts, {
+            padding: "max_length",
+            max_length: 77,
+            truncation: true,
+          });
+          const raw = encoded.input_ids.data;
+          const batch = texts.length;
+          const out = new BigInt64Array(batch * 77);
+          for (let i = 0; i < out.length; i++) {
+            out[i] = BigInt(raw[i] ?? 0);
+          }
+          return new ort.Tensor("int64", out, [batch, 77]);
+        };
+
+        const visionModel = async (pixelFloat32) => {
+          const inputTensor = new ort.Tensor("float32", pixelFloat32, [1, 3, 256, 256]);
+          const results = await visionSession.run({ pixel_values: inputTensor });
+          return { image_embeds: results.image_embeds };
+        };
+
+        const textModel = async (texts) => {
+          const inputIds = padTo77(texts);
+          const results = await textSession.run({ input_ids: inputIds });
+          return { text_embeds: results.text_embeds };
+        };
+
+        publishModelStatus({ state: "ready", progress: 100 });
+        return {
+          isMobileClip: true,
+          processor: preprocessImageForMobileClip,
+          visionModel,
+          tokenizer: (texts) => texts,
+          textModel,
+        };
+      }
+
       const {
         AutoTokenizer,
         AutoProcessor,
@@ -74,10 +186,7 @@ async function getClipModels() {
       }
 
       const modelId = "Xenova/clip-vit-base-patch32";
-      const [localBundled, localOrt] = await Promise.all([
-        hasLocalClipFiles(modelId),
-        hasLocalOrtWasm(),
-      ]);
+      const localBundled = await hasLocalClipFiles(modelId);
 
       env.useBrowserCache = true;        // always try Cache API
       env.useWasmCache = isCacheAvailable;
@@ -277,7 +386,7 @@ function getCategoriesSignature() {
     hash ^= joined.charCodeAt(i);
     hash = Math.imul(hash, 16777619);
   }
-  return `clip_cats_v1_${VISUAL_CATEGORIES.length}_${hash >>> 0}`;
+  return `mobileclip_s0_v1_${VISUAL_CATEGORIES.length}_${hash >>> 0}`;
 }
 
 function openEmbeddingCacheDb() {
@@ -444,13 +553,19 @@ async function toBlob(imageSource) {
 }
 
 async function embedImage(imageSource) {
-  const { processor, visionModel, tokenizer, textModel } = await getClipModels();
-  const { load_image } = await import("@huggingface/transformers");
+  const { isMobileClip, processor, visionModel, tokenizer, textModel } = await getClipModels();
   const blob = await toBlob(imageSource);
-  const url = URL.createObjectURL(blob);
+  let url = null;
   try {
-    const img = await load_image(url);
-    const inputs = await processor(img);
+    let inputs;
+    if (isMobileClip) {
+      inputs = await processor(blob);
+    } else {
+      const { load_image } = await import("@huggingface/transformers");
+      url = URL.createObjectURL(blob);
+      const img = await load_image(url);
+      inputs = await processor(img);
+    }
     const { image_embeds } = await visionModel(inputs);
     const embedding = normalizeVector(image_embeds.data);
     let visualTags = [];
@@ -462,7 +577,7 @@ async function embedImage(imageSource) {
     }
     return { embedding, visualTags };
   } finally {
-    URL.revokeObjectURL(url);
+    if (url) URL.revokeObjectURL(url);
   }
 }
 
