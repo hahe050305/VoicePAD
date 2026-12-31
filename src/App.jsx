@@ -2387,20 +2387,14 @@ onClick={() => setOnboardingSlide((prev) => prev + 1)}
                       </button>
                     );
                   })()}
-                  {!entry.embedding && !entry.clipFailed ? (
-                    <span className="text-[10px] px-2.5 py-0.5 rounded-full bg-indigo-500/10 text-indigo-300/80 border border-indigo-400/20 font-medium animate-pulse">
-                      Tagging...
+                  {entry.tags?.map((tag) => (
+                    <span
+                      key={tag}
+                      className="text-[10px] px-2.5 py-0.5 rounded-full bg-white/[0.04] text-slate-300 border border-white/[0.06] font-medium"
+                    >
+                      {tag}
                     </span>
-                  ) : (
-                    entry.tags?.map((tag) => (
-                      <span
-                        key={tag}
-                        className="text-[10px] px-2.5 py-0.5 rounded-full bg-white/[0.04] text-slate-300 border border-white/[0.06] font-medium"
-                      >
-                        {tag}
-                      </span>
-                    ))
-                  )}
+                  ))}
                 </div>
 
                 {/* Contextual 1-Tap Predictive Ribbon & Manual Option (ONLY for low confidence / occluded images) */}
