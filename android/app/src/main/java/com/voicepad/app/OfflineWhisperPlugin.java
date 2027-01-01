@@ -37,10 +37,9 @@ public class OfflineWhisperPlugin extends Plugin {
 
     private static final String TAG = "OfflineWhisperPlugin";
     private static final String SHERPA_ASSET_DIR = "sherpa-onnx-streaming-zipformer-en-20M-2023-02-17";
-    private static final String SILERO_ASSET = "models/silero_vad.onnx";
 
     private static final int SAMPLE_RATE = 16000;
-    private static final int FRAME_SIZE = SileroVadDetector.WINDOW_SAMPLES; // 512 samples = 32ms
+    private static final int FRAME_SIZE = 512; // 32ms at 16kHz
     private static final float VAD_THRESHOLD = 0.30f;
     private static final float ENERGY_FALLBACK_RMS = 0.008f;
     private static final int PRE_SPEECH_FRAMES = 10;      // ~320ms pre-roll
@@ -50,7 +49,6 @@ public class OfflineWhisperPlugin extends Plugin {
 
     private final ExecutorService workerExecutor = Executors.newSingleThreadExecutor();
     private volatile OnlineRecognizer sherpaRecognizer = null;
-    private SileroVadDetector vadDetector = null;
     private final Object modelLock = new Object();
 
     private volatile boolean isCapturing = false;
@@ -140,9 +138,6 @@ public class OfflineWhisperPlugin extends Plugin {
                 isCapturing = true;
                 manualStopRequested = false;
                 cancelRequested = false;
-                if (vadDetector != null) {
-                    vadDetector.reset();
-                }
 
                 int minBufBytes = AudioRecord.getMinBufferSize(
                     SAMPLE_RATE,
@@ -205,16 +200,7 @@ public class OfflineWhisperPlugin extends Plugin {
                             }
                             float frameRms = (float) Math.sqrt(sq / Math.max(1, read));
 
-                            float prob = 0.0f;
-                            if (vadDetector != null && read == FRAME_SIZE) {
-                                try {
-                                    prob = vadDetector.getSpeechProbability(floatFrame);
-                                } catch (Throwable vadEx) {
-                                    prob = frameRms >= ENERGY_FALLBACK_RMS ? VAD_THRESHOLD : 0.0f;
-                                }
-                            } else {
-                                prob = frameRms >= ENERGY_FALLBACK_RMS ? VAD_THRESHOLD : 0.0f;
-                            }
+                            float prob = frameRms >= ENERGY_FALLBACK_RMS ? VAD_THRESHOLD : 0.0f;
 
                             if (prob >= VAD_THRESHOLD || (manualStopRequested && frameRms >= 0.005f)) {
                                 if (!speechDetected) {
@@ -351,16 +337,6 @@ public class OfflineWhisperPlugin extends Plugin {
                 notifyPrewarmProgress(55);
                 sherpaRecognizer = new OnlineRecognizer(getContext().getAssets(), config);
             }
-            if (vadDetector == null) {
-                notifyPrewarmProgress(80);
-                try {
-                    File sileroFile = copyAssetToFilesIfMissing(SILERO_ASSET);
-                    vadDetector = new SileroVadDetector(sileroFile.getAbsolutePath());
-                } catch (Throwable vadEx) {
-                    Log.w(TAG, "Silero VAD unavailable (using RMS gating): " + vadEx.getMessage());
-                    vadDetector = null;
-                }
-            }
             notifyPrewarmProgress(100);
         }
     }
@@ -420,10 +396,6 @@ public class OfflineWhisperPlugin extends Plugin {
         manualStopRequested = true;
         workerExecutor.shutdownNow();
         synchronized (modelLock) {
-            if (vadDetector != null) {
-                vadDetector.close();
-                vadDetector = null;
-            }
             if (sherpaRecognizer != null) {
                 sherpaRecognizer.release();
                 sherpaRecognizer = null;
