@@ -41,7 +41,7 @@ public class OfflineWhisperPlugin extends Plugin {
     private static final int SAMPLE_RATE = 16000;
     private static final int FRAME_SIZE = 512; // 32ms at 16kHz
     private static final float VAD_THRESHOLD = 0.30f;
-    private static final float ENERGY_FALLBACK_RMS = 0.008f;
+    private static final float ENERGY_FALLBACK_RMS = 0.0018f;
     private static final int PRE_SPEECH_FRAMES = 10;      // ~320ms pre-roll
     private static final int TRAILING_SILENCE_FRAMES = 22; // ~704ms after speech
     private static final int NO_SPEECH_TIMEOUT_FRAMES = 125; // ~4000ms complete silence
@@ -200,42 +200,22 @@ public class OfflineWhisperPlugin extends Plugin {
                             }
                             float frameRms = (float) Math.sqrt(sq / Math.max(1, read));
 
-                            float prob = frameRms >= ENERGY_FALLBACK_RMS ? VAD_THRESHOLD : 0.0f;
+                            stream.acceptWaveform(floatFrame, SAMPLE_RATE);
+                            while (sherpaRecognizer.isReady(stream)) {
+                                sherpaRecognizer.decode(stream);
+                            }
 
-                            if (prob >= VAD_THRESHOLD || (manualStopRequested && frameRms >= 0.005f)) {
-                                if (!speechDetected) {
-                                    speechDetected = true;
-                                    while (!preSpeechRing.isEmpty()) {
-                                        float[] pre = preSpeechRing.pollFirst();
-                                        stream.acceptWaveform(pre, SAMPLE_RATE);
-                                        while (sherpaRecognizer.isReady(stream)) {
-                                            sherpaRecognizer.decode(stream);
-                                        }
-                                    }
-                                }
-                                stream.acceptWaveform(floatFrame, SAMPLE_RATE);
-                                while (sherpaRecognizer.isReady(stream)) {
-                                    sherpaRecognizer.decode(stream);
-                                }
+                            if (frameRms >= ENERGY_FALLBACK_RMS) {
+                                speechDetected = true;
                                 silenceFrames = 0;
+                            } else if (!speechDetected) {
+                                if (totalFrames >= NO_SPEECH_TIMEOUT_FRAMES) {
+                                    break;
+                                }
                             } else {
-                                if (!speechDetected) {
-                                    if (preSpeechRing.size() >= PRE_SPEECH_FRAMES) {
-                                        preSpeechRing.pollFirst();
-                                    }
-                                    preSpeechRing.addLast(floatFrame);
-                                    if (totalFrames >= NO_SPEECH_TIMEOUT_FRAMES) {
-                                        break;
-                                    }
-                                } else {
-                                    stream.acceptWaveform(floatFrame, SAMPLE_RATE);
-                                    while (sherpaRecognizer.isReady(stream)) {
-                                        sherpaRecognizer.decode(stream);
-                                    }
-                                    silenceFrames++;
-                                    if (silenceFrames >= TRAILING_SILENCE_FRAMES) {
-                                        break;
-                                    }
+                                silenceFrames++;
+                                if (silenceFrames >= TRAILING_SILENCE_FRAMES) {
+                                    break;
                                 }
                             }
                         }
