@@ -111,8 +111,11 @@ async function getClipModels() {
         publishModelStatus({ state: "loading", progress: 15 });
 
         const { AutoTokenizer, env } = await import("@huggingface/transformers");
+        env.localModelPath = "/models/";
+        env.allowLocalModels = true;
+        env.allowRemoteModels = false;
         env.useBrowserCache = true;
-        const tokenizer = await AutoTokenizer.from_pretrained("Xenova/clip-vit-base-patch32");
+        const tokenizer = await AutoTokenizer.from_pretrained("mobileclip-s0/tokenizer");
         publishModelStatus({ state: "loading", progress: 35 });
 
         const sessionOptions = { executionProviders: ["wasm"] };

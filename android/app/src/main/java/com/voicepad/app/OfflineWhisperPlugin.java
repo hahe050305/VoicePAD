@@ -239,6 +239,8 @@ public class OfflineWhisperPlugin extends Plugin {
 
                     notifyListeningState("stopped");
 
+                    // Flush trailing encoder frames so the final spoken word is decoded.
+                    stream.acceptWaveform(new float[4800], SAMPLE_RATE);
                     stream.inputFinished();
                     while (sherpaRecognizer.isReady(stream)) {
                         sherpaRecognizer.decode(stream);

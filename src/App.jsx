@@ -1218,7 +1218,7 @@ const extractTagsFromText = (text) => { if (!text || !text.trim()) return ["#ima
       const uiEntries = newEntries.map(({ imageBlob: _img, thumbnailBlob: _thumb, ...meta }) => meta);
       const prependSorted = [...uiEntries].sort((a, b) => b.timestamp - a.timestamp);
       setAllEntries((prev) => [...prependSorted, ...prev]);
-      if (!query.trim()) {
+      if (!query.trim() && searchMode !== "voice" && !listeningRef.current) {
         setFilteredEntries((prev) => [...prependSorted, ...prev].slice(0, 20));
       }
 
